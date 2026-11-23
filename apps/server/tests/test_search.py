@@ -267,7 +267,12 @@ async def test_time_intent_filters_by_parsed_range(
     await _seed(
         audio_repo, stt_repo, texts=["预算三十万"], start=datetime.now(UTC) - timedelta(days=200)
     )
-    today_start = datetime.now(UTC) - timedelta(minutes=5)
+    # 不能写 now - 5min：用户时区刚过零点的那 5 分钟里它会落到「昨天」，
+    # 而「今天」的区间从今天 00:00 起，于是这条数据被过滤掉、测试莫名失败。
+    # 取用户时区当天的固定时刻，任何时间跑都落在「今天」范围内。
+    zone = ZoneInfo("Asia/Shanghai")
+    local_midnight = datetime.now(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_start = (local_midnight + timedelta(seconds=1)).astimezone(UTC)
     await _seed(audio_repo, stt_repo, texts=["预算五十万"], start=today_start)
 
     response = await search_client.post(
