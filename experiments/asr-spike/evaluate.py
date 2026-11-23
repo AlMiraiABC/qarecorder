@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""评测 ASR spike 的输出：CER、边界误差、覆盖完整性、误检率。
+
+只用标准库，无需任何依赖即可运行。
+
+匹配策略：按时间重叠最大的一对一贪心匹配。重叠为 0 的不配对。
+漏检 = 标注有、预测没有；误检 = 预测有、标注没有。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import unicodedata
+from pathlib import Path
+
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8")
+        except (ValueError, OSError):
+            pass
+
+# 评测时忽略的字符：标点、空白、符号
+IGNORABLE_CATEGORIES = {"P", "Z", "S"}
+
+
+def normalize(text: str) -> str:
+    text = unicodedata.normalize("NFC", text)
+    kept = []
+    for ch in text:
+        if unicodedata.category(ch)[0] in IGNORABLE_CATEGORIES:
+            continue
+        kept.append(ch.lower())
+    return "".join(kept)
+
+
+def edit_distance(a: str, b: str) -> int:
+    """Levenshtein 距离，滚动数组。"""
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def load_jsonl(path: Path) -> list[dict]:
+    rows = []
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                rows.append(json.loads(line))
+    return rows
+
+
+def overlap_ms(a: dict, b: dict) -> int:
+    return max(0, min(a["endMs"], b["endMs"]) - max(a["startMs"], b["startMs"]))
+
+
+def crop_pred(gold: list[dict], pred: list[dict], margin_ms: int = 1000) -> list[dict]:
+    """把预测裁到标注覆盖的时间窗，供抽样评测使用。
+
+    只标了一小段时，窗口外的预测段会被当成误检，指标失真。
+    """
+    if not gold:
+        return pred
+    lo = min(g["startMs"] for g in gold) - margin_ms
+    hi = max(g["endMs"] for g in gold) + margin_ms
+    return [
+        p for p in pred if overlap_ms({"startMs": lo, "endMs": hi}, p) > 0
+    ]
+
+
+def match_segments(
+    gold: list[dict], pred: list[dict]
+) -> tuple[list[tuple[int, int]], list[int], list[int]]:
+    """返回 (匹配对, 未匹配的 gold 下标, 未匹配的 pred 下标)。
+
+    两边都带转写 id 时按 id 配对：稀疏抽样也能精确对上，边界漂移几秒也不会配错句。
+    id 对不上（比如重新转写过，id 全变了）就退回按时间重叠贪心匹配。
+    """
+    if _ids_usable(gold, pred):
+        return _match_by_id(gold, pred)
+    return _match_by_overlap(gold, pred)
+
+
+MIN_ID_HIT_RATE = 0.5
+
+
+def _ids_usable(gold: list[dict], pred: list[dict]) -> bool:
+    if not gold or not pred:
+        return False
+    if any(g.get("id") is None for g in gold):
+        return False
+    pred_ids = {p.get("id") for p in pred if p.get("id") is not None}
+    hits = sum(1 for g in gold if g["id"] in pred_ids)
+    return hits / len(gold) >= MIN_ID_HIT_RATE
+
+
+def _match_by_id(
+    gold: list[dict], pred: list[dict]
+) -> tuple[list[tuple[int, int]], list[int], list[int]]:
+    index_of: dict[int, int] = {}
+    for pi, p in enumerate(pred):
+        pid = p.get("id")
+        if pid is not None:
+            index_of.setdefault(pid, pi)
+
+    pairs: list[tuple[int, int]] = []
+    missed: list[int] = []
+    used: set[int] = set()
+    for gi, g in enumerate(gold):
+        pi = index_of.get(g["id"])
+        if pi is None or pi in used:
+            missed.append(gi)
+            continue
+        pairs.append((gi, pi))
+        used.add(pi)
+
+    spurious = [i for i in range(len(pred)) if i not in used]
+    return pairs, missed, spurious
+
+
+def _match_by_overlap(
+    gold: list[dict], pred: list[dict]
+) -> tuple[list[tuple[int, int]], list[int], list[int]]:
+    candidates = []
+    for gi, g in enumerate(gold):
+        for pi, p in enumerate(pred):
+            ov = overlap_ms(g, p)
+            if ov > 0:
+                candidates.append((ov, gi, pi))
+    candidates.sort(reverse=True)
+
+    used_g: set[int] = set()
+    used_p: set[int] = set()
+    pairs: list[tuple[int, int]] = []
+    for _, gi, pi in candidates:
+        if gi in used_g or pi in used_p:
+            continue
+        used_g.add(gi)
+        used_p.add(pi)
+        pairs.append((gi, pi))
+    pairs.sort()
+
+    missed_gold = [i for i in range(len(gold)) if i not in used_g]
+    spurious = [i for i in range(len(pred)) if i not in used_p]
+    return pairs, missed_gold, spurious
+
+
+def percentile(values: list[float], q: float) -> float:
+    if not values:
+        return float("nan")
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    idx = int(round(q * (len(ordered) - 1)))
+    return ordered[idx]
+
+
+def evaluate(gold: list[dict], pred: list[dict]) -> dict:
+    by_id = _ids_usable(gold, pred)
+    pairs, missed_gold, spurious = (
+        _match_by_id(gold, pred) if by_id else _match_by_overlap(gold, pred)
+    )
+
+    ref_chars = 0
+    err_chars = 0
+    boundary_errors: list[float] = []
+    paired_gold_chars = 0
+
+    for gi, pi in pairs:
+        ref = normalize(gold[gi]["text"])
+        hyp = normalize(pred[pi].get("text") or "")
+        ref_chars += len(ref)
+        paired_gold_chars += len(ref)
+        err_chars += edit_distance(ref, hyp)
+        boundary_errors.append(abs(gold[gi]["startMs"] - pred[pi]["startMs"]))
+
+    # 漏检的句子计入错误（整句算全错），否则漏检多反而 CER 好看
+    for gi in missed_gold:
+        ref = normalize(gold[gi]["text"])
+        ref_chars += len(ref)
+        err_chars += len(ref)
+
+    total_gold_chars = sum(len(normalize(g["text"])) for g in gold)
+    coverage = paired_gold_chars / total_gold_chars if total_gold_chars else 0.0
+
+    return {
+        "goldSegments": len(gold),
+        "predSegments": len(pred),
+        "matchStrategy": "id" if by_id else "time",
+        "matched": len(pairs),
+        "missed": len(missed_gold),
+        "spurious": len(spurious),
+        "cer": (err_chars / ref_chars) if ref_chars else float("nan"),
+        "boundaryP50Ms": percentile(boundary_errors, 0.5),
+        "boundaryP90Ms": percentile(boundary_errors, 0.9),
+        "boundaryMaxMs": max(boundary_errors) if boundary_errors else float("nan"),
+        "coverage": coverage,
+        "spuriousRate": (len(spurious) / len(pred)) if pred else 0.0,
+    }
+
+
+def verdict(metrics: dict, targets: dict) -> dict:
+    checks = {
+        "CER": metrics["cer"] <= targets["cer"],
+        "边界误差P90": metrics["boundaryP90Ms"] <= targets["boundaryP90Ms"],
+        "覆盖完整性": metrics["coverage"] >= targets["coverage"],
+    }
+    return checks
+
+
+def fmt_pct(x: float) -> str:
+    return "n/a" if x != x else f"{x * 100:.1f}%"
+
+
+def fmt_ms(x: float) -> str:
+    return "n/a" if x != x else f"{x:.0f}ms"
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="evaluate ASR spike output")
+    p.add_argument("--golden", type=Path, required=True, help="标注 JSONL")
+    p.add_argument("--pred", type=Path, nargs="+", required=True, help="一个或多个预测 JSON")
+    p.add_argument("--target-cer", type=float, default=0.15)
+    p.add_argument("--target-boundary-p90-ms", type=float, default=200.0)
+    p.add_argument("--target-coverage", type=float, default=0.95)
+    p.add_argument(
+        "--crop-pred",
+        action="store_true",
+        help="把预测裁到标注时间窗内；抽样标注时用，否则窗口外预测全算误检",
+    )
+    p.add_argument("--json-out", type=Path, help="把结果写成 JSON")
+    args = p.parse_args()
+
+    all_gold = load_jsonl(args.golden)
+    targets = {
+        "cer": args.target_cer,
+        "boundaryP90Ms": args.target_boundary_p90_ms,
+        "coverage": args.target_coverage,
+    }
+
+    results = []
+    for pred_path in args.pred:
+        payload = json.loads(pred_path.read_text(encoding="utf-8"))
+        audio = payload.get("audio")
+        pred = payload.get("segments", [])
+        audio_key = Path(audio).name if audio else None
+        gold = [g for g in all_gold if Path(g["audio"]).name == audio_key] if audio_key else all_gold
+        if not gold:
+            print(f"跳过 {pred_path.name}：标注中没有 audio={audio}", file=sys.stderr)
+            continue
+
+        if args.crop_pred:
+            pred = crop_pred(gold, pred)
+
+        metrics = evaluate(gold, pred)
+        checks = verdict(metrics, targets)
+        results.append(
+            {
+                "prediction": pred_path.name,
+                "model": payload.get("model"),
+                "backend": payload.get("backend"),
+                **metrics,
+                "checks": checks,
+                "passed": all(checks.values()),
+            }
+        )
+
+    if not results:
+        print("没有任何结果可比对", file=sys.stderr)
+        return 1
+
+    header = (
+        f"{'model':<34}{'CER':>9}{'P90':>10}{'coverage':>10}{'missed':>8}{'spurious':>9}{'result':>8}"
+    )
+    print(header)
+    print("-" * len(header))
+    for r in results:
+        model = str(r["model"] or r["prediction"])
+        print(
+            f"{model[:32]:<34}"
+            f"{fmt_pct(r['cer']):>9}"
+            f"{fmt_ms(r['boundaryP90Ms']):>10}"
+            f"{fmt_pct(r['coverage']):>10}"
+            f"{r['missed']:>8}"
+            f"{r['spurious']:>9}"
+            f"{'PASS' if r['passed'] else 'FAIL':>8}"
+        )
+
+    print()
+    print(
+        f"目标：CER <= {fmt_pct(targets['cer'])}，"
+        f"边界误差 P90 <= {fmt_ms(targets['boundaryP90Ms'])}，"
+        f"覆盖 >= {fmt_pct(targets['coverage'])}"
+    )
+
+    for r in results:
+        if r["matchStrategy"] == "id" and r["spurious"]:
+            print(
+                f"  注：{r['prediction']} 按转写 id 配对，"
+                f"「误检」列的 {r['spurious']} 段其实是你没标注到的句子，不是识别错误"
+            )
+
+    for r in results:
+        failed = [k for k, ok in r["checks"].items() if not ok]
+        if failed:
+            print(f"  {r['prediction']}: 未达标 — {', '.join(failed)}")
+
+    if args.json_out:
+        with args.json_out.open("w", encoding="utf-8", newline="\n") as f:
+            json.dump({"targets": targets, "results": results}, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        print(f"结果写到 {args.json_out}")
+
+    return 0 if all(r["passed"] for r in results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

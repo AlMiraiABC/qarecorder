@@ -1,0 +1,39 @@
+# 换行统一由这里决定，不依赖各人的 core.autocrlf。
+# Windows 默认 autocrlf=true 会把所有文本检出成 CRLF，与 .editorconfig 冲突，
+# 也会让本地与 Linux CI 的文件内容不一致（git 在索引里始终存 LF）。
+
+* text=auto
+
+# 代码与配置：检出也用 LF。CRLF 会让 Linux 上的 shell 与解释器报错。
+*.py          text eol=lf
+*.js          text eol=lf
+*.mjs         text eol=lf
+*.ts          text eol=lf
+*.json        text eol=lf
+*.jsonl       text eol=lf
+*.yml         text eol=lf
+*.yaml        text eol=lf
+*.toml        text eol=lf
+*.sql         text eol=lf
+*.cypher      text eol=lf
+*.html        text eol=lf
+*.sh          text eol=lf
+*.lock        text eol=lf
+.gitignore    text eol=lf
+.gitattributes text eol=lf
+.editorconfig text eol=lf
+.env.example  text eol=lf
+.github/**    text eol=lf
+
+# 文档与 PowerShell：CRLF，与 .editorconfig 的默认规则一致
+*.md          text eol=crlf
+*.ps1         text eol=crlf
+
+# 二进制：不做任何转换
+*.wav         binary
+*.mp3         binary
+*.m4a         binary
+*.png         binary
+*.jpg         binary
+*.jpeg        binary
+*.zip         binary

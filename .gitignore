@@ -1,0 +1,45 @@
+node_modules/
+dist/
+build/
+out/
+coverage/
+
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store
+Thumbs.db
+
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+.idea/
+.vscode/
+!.vscode/extensions.json
+
+# 运行时产物
+exports/
+tmp/
+experiments/*/out/
+experiments/*/sample/pred_*.json
+experiments/asr-spike/tts-parts/
+experiments/asr-spike/sample/tts*.wav
+# collect_pred.py 的输出目录
+apps/server/pred/
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# 真实录音不进版本库：体积大，且是隐私数据
+*.wav
+*.m4a
+*.mp3
+
+# 代码索引缓存（codegraph），可由 bun x @colbymchenry/codegraph 重建
+.codegraph/

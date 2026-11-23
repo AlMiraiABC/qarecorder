@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>QARecorder 检索</title>
+<style>
+  :root { color-scheme: light dark; --line: rgba(128,128,128,.25); }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.6 system-ui, "Segoe UI", sans-serif; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 15px; margin: 0; }
+  input, button { padding: 5px 10px; font: inherit; }
+  input[type=password] { width: 110px; }
+  input[type=number] { width: 64px; }
+  #q { flex: 1; min-width: 240px; }
+  #status { font-size: 12px; opacity: .7; margin-left: auto; }
+  main { flex: 1; overflow-y: auto; padding: 10px 0 24px; }
+  .hit { display: flex; gap: 12px; padding: 8px 16px; align-items: flex-start; border-left: 3px solid transparent; }
+  .hit.active { background: rgba(90,140,255,.14); border-left-color: rgb(90,140,255); }
+  .score { font-variant-numeric: tabular-nums; font-size: 12px; min-width: 52px; text-align: right; padding-top: 3px; opacity: .75; }
+  .meta { font-variant-numeric: tabular-nums; font-size: 12px; opacity: .55; min-width: 96px; padding-top: 3px; }
+  .text { flex: 1; }
+  .hit button { font-size: 12px; padding: 2px 8px; margin-top: 2px; }
+  .empty { padding: 24px 16px; opacity: .6; }
+  .hint { padding: 4px 16px 0; font-size: 12px; opacity: .65; }
+  footer { border-top: 1px solid var(--line); padding: 8px 16px; display: flex; gap: 10px; align-items: center; }
+  audio { flex: 1; }
+  mark { background: rgba(255,200,0,.35); padding: 0 2px; border-radius: 3px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>检索</h1>
+  <input id="token" type="password" value="dev-token" />
+  <input id="q" type="text" placeholder="问一句话，例如：预算多少钱 / 什么时候出稿" />
+  <label>条数 <input id="topK" type="number" min="1" max="50" value="5" /></label>
+  <button id="go">检索</button>
+  <span id="status">就绪</span>
+</header>
+<div class="hint">
+  按相关度降序。点 ▶ 直接跳到那句话；结果里的偏移就是 playback 用的偏移，两边必须一致，否则引用无法核对。
+</div>
+<main id="hits"><div class="empty">输入问题后回车</div></main>
+<footer><audio id="player" controls></audio></footer>
+
+<script>
+const API = 'http://127.0.0.1:8000';
+const $ = (id) => document.getElementById(id);
+const state = { hits: [], audioId: null, audioSourceId: null, activeId: null };
+
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, {
+    ...opts,
+    headers: { Authorization: 'Bearer ' + $('token').value, ...(opts.headers || {}) },
+  });
+  if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 160)}`);
+  return res;
+}
+
+function fmtTime(ms) {
+  const s = Math.floor(ms / 1000);
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
+}
+
+function highlight(text, query) {
+  // 只高亮连续出现在原文里的那部分词，不猜分词
+  const frag = document.createElement('span');
+  let rest = text;
+  let guard = 0;
+  while (rest && guard++ < 20) {
+    let best = '';
+    for (let i = 0; i < query.length; i++) {
+      for (let j = query.length; j > i + 1; j--) {
+        const piece = query.slice(i, j);
+        if (piece.length > best.length && rest.includes(piece)) best = piece;
+      }
+    }
+    if (!best) break;
+    const at = rest.indexOf(best);
+    frag.append(document.createTextNode(rest.slice(0, at)));
+    const mark = document.createElement('mark');
+    mark.textContent = best;
+    frag.append(mark);
+    rest = rest.slice(at + best.length);
+  }
+  frag.append(document.createTextNode(rest));
+  return frag;
+}
+
+function render(query) {
+  const box = $('hits');
+  box.innerHTML = '';
+  if (!state.hits.length) {
+    box.innerHTML = '<div class="empty">没有相关记录。确认音频已完成转写（检索索引在转写落地后重建）。</div>';
+    return;
+  }
+  for (const hit of state.hits) {
+    const row = document.createElement('div');
+    row.className = 'hit';
+    row.dataset.id = hit.id;
+
+    const score = document.createElement('span');
+    score.className = 'score';
+    score.textContent = hit.score.toFixed(3);
+
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    meta.textContent = fmtTime(hit.audioStartOffset);
+
+    const text = document.createElement('span');
+    text.className = 'text';
+    text.append(highlight(hit.text, query));
+
+    const play = document.createElement('button');
+    play.textContent = '▶';
+    play.onclick = () => playHit(hit);
+
+    row.append(score, meta, text, play);
+    box.appendChild(row);
+  }
+}
+
+function setActive(id) {
+  state.activeId = id;
+  document.querySelectorAll('.hit.active').forEach((el) => el.classList.remove('active'));
+  const row = document.querySelector(`.hit[data-id="${id}"]`);
+  if (row) row.classList.add('active');
+}
+
+async function playHit(hit) {
+  try {
+    const ref = await (await api(`/v1/transcripts/${hit.id}/playback`)).json();
+    const player = $('player');
+    if (state.audioSourceId !== ref.audioSourceId) {
+      const res = await api(`/v1/audio-sources/${ref.audioSourceId}/content`);
+      player.src = URL.createObjectURL(await res.blob());
+      state.audioSourceId = ref.audioSourceId;
+      await new Promise((resolve) => { player.onloadedmetadata = resolve; });
+    }
+    player.currentTime = ref.offsetMs / 1000;
+    player.play();
+    setActive(hit.id);
+  } catch (e) {
+    $('status').textContent = '播放失败：' + e.message;
+  }
+}
+
+async function run() {
+  const query = $('q').value.trim();
+  if (!query) { $('status').textContent = '先输入问题'; return; }
+  $('status').textContent = '检索中…';
+  try {
+    const res = await api('/v1/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, topK: Number($('topK').value) || 5 }),
+    });
+    state.hits = (await res.json()).items;
+    render(query);
+    $('status').textContent = `${state.hits.length} 条命中`;
+  } catch (e) {
+    $('status').textContent = '检索失败：' + e.message;
+  }
+}
+
+$('go').onclick = run;
+$('q').onkeydown = (e) => { if (e.key === 'Enter') run(); };
+
+$('player').ontimeupdate = () => {
+  if (!state.hits.length || !state.audioSourceId) return;
+  const ms = $('player').currentTime * 1000;
+  // 结果按相关度排序，不能靠遍历顺序找当前句：要取「起点最大且已播到」的那条
+  let current = null;
+  for (const hit of state.hits) {
+    if (hit.audioSourceId !== state.audioSourceId || hit.audioStartOffset > ms) continue;
+    if (!current || hit.audioStartOffset > current.audioStartOffset) current = hit;
+  }
+  if (current && current.id !== state.activeId) setActive(current.id);
+};
+</script>
+</body>
+</html>

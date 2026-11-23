@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>QARecorder 问答</title>
+<style>
+  :root { color-scheme: light dark; --line: rgba(128,128,128,.25); --accent: rgb(90,140,255); --danger: #c33; }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.6 system-ui, "Segoe UI", sans-serif; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 15px; margin: 0; }
+  input, button { padding: 5px 10px; font: inherit; }
+  input[type=password] { width: 100px; }
+  #status { font-size: 12px; opacity: .7; margin-left: auto; }
+  main { flex: 1; overflow-y: auto; padding: 12px 16px 24px; }
+  .msg { margin-bottom: 14px; }
+  .msg.user { text-align: right; }
+  .bubble { display: inline-block; text-align: left; max-width: 78%; padding: 8px 12px; border-radius: 10px; background: rgba(128,128,128,.12); white-space: pre-wrap; }
+  .msg.user .bubble { background: rgba(90,140,255,.18); }
+  .badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: rgba(200,140,0,.22); margin-left: 6px; }
+  .cites { margin-top: 6px; font-size: 12px; }
+  .cite { display: block; padding: 4px 8px; border-left: 3px solid var(--accent); margin-top: 4px; cursor: pointer; }
+  .cite:hover { background: rgba(90,140,255,.1); }
+  .cite .meta { opacity: .6; font-variant-numeric: tabular-nums; }
+  .action { margin-top: 8px; padding: 8px 10px; border: 1px dashed var(--danger); border-radius: 8px; }
+  .action button { margin-right: 6px; }
+  .action .danger { background: var(--danger); color: #fff; border: none; border-radius: 6px; }
+  .muted { opacity: .6; font-size: 12px; }
+  footer { border-top: 1px solid var(--line); padding: 8px 16px; display: flex; gap: 10px; align-items: center; }
+  #q { flex: 1; }
+  audio { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>问答</h1>
+  <input id="token" type="password" value="dev-token" />
+  <button id="newSession">新会话</button>
+  <span id="status">就绪</span>
+</header>
+<main id="log"></main>
+<footer>
+  <input id="q" type="text" placeholder="问一句，例如：预算多少钱 / 上周三说的方案" />
+  <button id="send">发送</button>
+  <button id="stop" disabled>停止</button>
+</footer>
+<audio id="player" controls></audio>
+
+<script>
+const API = 'http://127.0.0.1:8000';
+const $ = (id) => document.getElementById(id);
+const state = { sessionId: null, controller: null, audioSourceId: null };
+
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, {
+    ...opts,
+    headers: { Authorization: 'Bearer ' + $('token').value, ...(opts.headers || {}) },
+  });
+  if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+  return res;
+}
+
+function fmtTime(iso) {
+  const d = new Date(iso);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function addMessage(role, text) {
+  const wrap = document.createElement('div');
+  wrap.className = 'msg ' + role;
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;
+  wrap.append(bubble);
+  $('log').append(wrap);
+  $('log').scrollTop = $('log').scrollHeight;
+  return bubble;
+}
+
+async function playCitation(citation) {
+  try {
+    const ref = await (await api(`/v1/transcripts/${citation.transcriptId}/playback`)).json();
+    const player = $('player');
+    if (state.audioSourceId !== ref.audioSourceId) {
+      const data = await (await api(`/v1/audio-sources/${ref.audioSourceId}/content`)).blob();
+      player.src = URL.createObjectURL(data);
+      state.audioSourceId = ref.audioSourceId;
+      await new Promise((r) => { player.onloadedmetadata = r; });
+    }
+    player.currentTime = ref.offsetMs / 1000;
+    player.play();
+    $('status').textContent = `播放 ${citation.transcriptId} @ ${fmtTime(citation.absoluteTime)}`;
+  } catch (e) {
+    $('status').textContent = '播放失败：' + e.message;
+  }
+}
+
+function renderCitations(bubble, citations) {
+  if (!citations.length) return;
+  const box = document.createElement('div');
+  box.className = 'cites';
+  for (const c of citations) {
+    const row = document.createElement('span');
+    row.className = 'cite';
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    meta.textContent = `#${c.transcriptId} ${fmtTime(c.absoluteTime)} `;
+    row.append(meta, document.createTextNode(c.text || '（点击播放）'));
+    row.onclick = () => playCitation(c);
+    box.append(row);
+  }
+  bubble.parentElement.append(box);
+}
+
+function renderAction(container, data) {
+  const box = document.createElement('div');
+  box.className = 'action';
+  box.innerHTML = `<b>待确认</b>：${data.preview}<br>`;
+  const ok = document.createElement('button');
+  ok.className = 'danger';
+  ok.textContent = '确认执行';
+  const no = document.createElement('button');
+  no.textContent = '取消';
+  const note = document.createElement('span');
+  note.className = 'muted';
+
+  ok.onclick = async () => {
+    ok.disabled = no.disabled = true;
+    try {
+      const body = await (await api(`/v1/actions/${data.actionId}/confirm`, { method: 'POST' })).json();
+      note.textContent = body.status === 'done' ? `已执行：${body.detail}` : `失败：${body.detail}`;
+      note.className = body.status === 'done' ? 'muted' : 'muted err';
+    } catch (e) {
+      note.textContent = '执行失败：' + e.message;
+    }
+  };
+  no.onclick = async () => {
+    ok.disabled = no.disabled = true;
+    try {
+      await api(`/v1/actions/${data.actionId}/cancel`, { method: 'POST' });
+      note.textContent = '已取消';
+    } catch (e) {
+      note.textContent = '取消失败：' + e.message;
+    }
+  };
+
+  box.append(ok, no, note);
+  container.append(box);
+}
+
+function parseEvent(block) {
+  let name = null;
+  let data = null;
+  for (const line of block.split('\n')) {
+    if (line.startsWith('event: ')) name = line.slice(7).trim();
+    else if (line.startsWith('data: ')) data = line.slice(6);
+  }
+  if (!name || data === null) return null;
+  try {
+    return { name, data: JSON.parse(data) };
+  } catch {
+    return null;
+  }
+}
+
+async function send() {
+  const text = $('q').value.trim();
+  if (!text) return;
+  if (!state.sessionId) await newSession();
+
+  addMessage('user', text);
+  $('q').value = '';
+  const bubble = addMessage('assistant', '');
+  const citations = [];
+  let answer = '';
+  let degraded = false;
+
+  $('send').disabled = true;
+  $('stop').disabled = false;
+  state.controller = new AbortController();
+
+  try {
+    const response = await fetch(`${API}/v1/chat/sessions/${state.sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + $('token').value,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ content: text }),
+      signal: state.controller.signal,
+    });
+    if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let at;
+      while ((at = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, at);
+        buffer = buffer.slice(at + 2);
+        const event = parseEvent(block);
+        if (!event) continue;
+        if (event.name === 'token') {
+          answer += event.data.text || '';
+          bubble.textContent = answer;
+          $('log').scrollTop = $('log').scrollHeight;
+        } else if (event.name === 'citation') {
+          citations.push(event.data);
+        } else if (event.name === 'action_proposed') {
+          renderAction(bubble.parentElement, event.data);
+        } else if (event.name === 'done') {
+          degraded = Boolean(event.data.degraded);
+        }
+      }
+    }
+
+    renderCitations(bubble, citations);
+    if (degraded) {
+      const tag = document.createElement('span');
+      tag.className = 'badge';
+      tag.textContent = '原文片段（未生成答案）';
+      bubble.after(tag);
+    }
+    $('status').textContent = citations.length ? `${citations.length} 条引用` : '完成';
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      bubble.textContent = answer + '\n（已停止）';
+    } else {
+      bubble.textContent = '请求失败：' + e.message;
+    }
+  } finally {
+    $('send').disabled = false;
+    $('stop').disabled = true;
+    state.controller = null;
+  }
+}
+
+async function newSession() {
+  const body = await (await api('/v1/chat/sessions', { method: 'POST' })).json();
+  state.sessionId = body.id;
+  $('log').innerHTML = '';
+  $('status').textContent = `会话 ${body.id.slice(0, 8)}`;
+}
+
+$('send').onclick = send;
+$('q').onkeydown = (e) => { if (e.key === 'Enter') send(); };
+$('stop').onclick = () => state.controller?.abort();
+$('newSession').onclick = () => newSession().catch((e) => ($('status').textContent = e.message));
+</script>
+</body>
+</html>

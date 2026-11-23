@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>QARecorder 说话人</title>
+<style>
+  :root { color-scheme: light dark; --line: rgba(128,128,128,.25); --danger: #c33; }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.6 system-ui, "Segoe UI", sans-serif; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 15px; margin: 0; }
+  input, button, select { padding: 5px 10px; font: inherit; }
+  input[type=password] { width: 110px; }
+  input[type=text] { width: 140px; }
+  #status { font-size: 12px; opacity: .7; margin-left: auto; }
+  main { flex: 1; overflow-y: auto; padding: 12px 16px 24px; }
+  section { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; }
+  h2 { font-size: 14px; margin: 0 0 10px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; opacity: .7; }
+  .num { font-variant-numeric: tabular-nums; text-align: right; }
+  .tag { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: rgba(200,140,0,.2); }
+  .muted { opacity: .6; font-size: 12px; }
+  .danger { background: var(--danger); color: #fff; border: none; border-radius: 6px; }
+  .err { color: var(--danger); }
+  button.mini { font-size: 12px; padding: 2px 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>说话人</h1>
+  <input id="token" type="password" value="dev-token" />
+  <button id="refresh">刷新</button>
+  <label><input id="onlyPlaceholder" type="checkbox" /> 只看未命名</label>
+  <span id="status">就绪</span>
+</header>
+<main>
+  <section>
+    <h2>新建</h2>
+    <div class="row">
+      <input id="newName" type="text" placeholder="姓名，例如：张三" />
+      <button id="create">创建</button>
+      <span class="muted">M2 声纹未实现，现在建的是「已知的人」，暂时没有声纹</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>列表</h2>
+    <table id="speakers">
+      <thead><tr><th class="num">id</th><th>姓名</th><th>状态</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>合并</h2>
+    <div class="row">
+      <label>把 <select id="sourceSel"></select> 合并进 <select id="targetSel"></select></label>
+      <button id="merge" class="danger">合并</button>
+    </div>
+    <div class="muted">
+      合并会删除源说话人、把它的转写与声纹样本全部转到目标名下，<b>不可撤销</b>。
+      聚类把同一个人拆成两个时用这个补救。
+    </div>
+  </section>
+
+  <section>
+    <h2>样本</h2>
+    <div id="samples" class="muted">选一个说话人后点「看样本」</div>
+  </section>
+</main>
+
+<script>
+const API = 'http://127.0.0.1:8000';
+const $ = (id) => document.getElementById(id);
+const state = { speakers: [] };
+
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, {
+    ...opts,
+    headers: { Authorization: 'Bearer ' + $('token').value, ...(opts.headers || {}) },
+  });
+  if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+  return res;
+}
+
+function render() {
+  const tbody = $('speakers').querySelector('tbody');
+  tbody.innerHTML = '';
+  if (!state.speakers.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted">还没有说话人</td></tr>';
+  }
+  for (const s of state.speakers) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td class="num">${s.id}</td>
+      <td>${s.name}</td>
+      <td>${s.isPlaceholder ? '<span class="tag">未命名</span>' : '已命名'}${
+        s.hasVoiceprint ? '' : ' <span class="muted">无声纹</span>'
+      }</td>
+      <td></td>`;
+
+    const rename = document.createElement('button');
+    rename.className = 'mini';
+    rename.textContent = '改名';
+    rename.onclick = async () => {
+      const name = prompt('新名字', s.name);
+      if (!name) return;
+      try {
+        await api(`/v1/speakers/${s.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name }),
+        });
+        await load();
+      } catch (e) {
+        $('status').innerHTML = '<span class="err">' + e.message + '</span>';
+      }
+    };
+
+    const show = document.createElement('button');
+    show.className = 'mini';
+    show.textContent = '看样本';
+    show.onclick = () => loadSamples(s);
+
+    const del = document.createElement('button');
+    del.className = 'mini danger';
+    del.textContent = '删除';
+    del.onclick = async () => {
+      if (!confirm(`删除「${s.name}」？其转写会被置为无归属。`)) return;
+      try {
+        await api(`/v1/speakers/${s.id}`, { method: 'DELETE' });
+        await load();
+      } catch (e) {
+        $('status').innerHTML = '<span class="err">' + e.message + '</span>';
+      }
+    };
+
+    const cell = document.createElement('td');
+    cell.append(rename, show, del);
+    tr.lastElementChild.replaceWith(cell);
+    tbody.append(tr);
+  }
+
+  for (const sel of [$('sourceSel'), $('targetSel')]) {
+    const previous = sel.value;
+    sel.innerHTML = '';
+    for (const s of state.speakers) {
+      const opt = document.createElement('option');
+      opt.value = String(s.id);
+      opt.textContent = `${s.name}(${s.id})`;
+      sel.append(opt);
+    }
+    if (previous) sel.value = previous;
+  }
+}
+
+async function load() {
+  const qs = $('onlyPlaceholder').checked ? '?placeholder=true' : '';
+  try {
+    state.speakers = (await (await api('/v1/speakers' + qs)).json()).items;
+    render();
+    $('status').textContent = `${state.speakers.length} 个说话人`;
+  } catch (e) {
+    $('status').innerHTML = '<span class="err">' + e.message + '</span>';
+  }
+}
+
+async function create() {
+  const name = $('newName').value.trim();
+  if (!name) return;
+  try {
+    await api('/v1/speakers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    $('newName').value = '';
+    await load();
+  } catch (e) {
+    $('status').innerHTML = '<span class="err">' + e.message + '</span>';
+  }
+}
+
+async function merge() {
+  const sourceId = $('sourceSel').value;
+  const targetId = $('targetSel').value;
+  if (!sourceId || !targetId) return;
+  if (sourceId === targetId) {
+    $('status').innerHTML = '<span class="err">不能合并到自己</span>';
+    return;
+  }
+  const sourceName = $('sourceSel').selectedOptions[0]?.textContent;
+  const targetName = $('targetSel').selectedOptions[0]?.textContent;
+  if (!confirm(`把 ${sourceName} 合并进 ${targetName}？源说话人会被删除，不可撤销。`)) return;
+  try {
+    const body = await (await api(`/v1/speakers/${targetId}/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceSpeakerId: Number(sourceId) }),
+    })).json();
+    $('status').textContent = `已迁移 ${body.movedTranscripts} 条转写`;
+    await load();
+  } catch (e) {
+    $('status').innerHTML = '<span class="err">' + e.message + '</span>';
+  }
+}
+
+async function loadSamples(speaker) {
+  const box = $('samples');
+  try {
+    const items = (await (await api(`/v1/speakers/${speaker.id}/samples`)).json()).items;
+    box.classList.remove('muted');
+    if (!items.length) {
+      box.textContent = `${speaker.name} 还没有声纹样本。`;
+      return;
+    }
+    const list = document.createElement('ul');
+    for (const i of items) {
+      const li = document.createElement('li');
+      li.textContent = `${i.text}（${i.audioSourceId} @ ${i.audioStartOffset}ms）`;
+      list.append(li);
+    }
+    box.innerHTML = `<b>${speaker.name}</b> 的 ${items.length} 条样本：`;
+    box.append(list);
+  } catch (e) {
+    box.innerHTML = '<span class="err">' + e.message + '</span>';
+  }
+}
+
+$('refresh').onclick = load;
+$('onlyPlaceholder').onchange = load;
+$('create').onclick = create;
+$('merge').onclick = merge;
+load();
+</script>
+</body>
+</html>

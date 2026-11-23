@@ -1,0 +1,79 @@
+{
+  "audio": "sample.wav",
+  "backend": "mock",
+  "model": "mock(seed=7,cer=0.06,jitter=70.0ms)",
+  "segments": [
+    {
+      "startMs": 12459,
+      "endMs": 15972,
+      "text": "我下周把这个方案定下来吧",
+      "speakerLabel": "spk0"
+    },
+    {
+      "startMs": 15986,
+      "endMs": 19383,
+      "text": "可以，个过得先确认预算范围",
+      "speakerLabel": "spk1"
+    },
+    {
+      "startMs": 19885,
+      "endMs": 23598,
+      "text": "算我这边初步估了三十万左右",
+      "speakerLabel": "spk0"
+    },
+    {
+      "startMs": 23916,
+      "endMs": 26436,
+      "text": "个就要走采购流程了",
+      "speakerLabel": "spk1"
+    },
+    {
+      "startMs": 26816,
+      "endMs": 31357,
+      "text": "采购是程大概需要两周时间",
+      "speakerLabel": "spk1"
+    },
+    {
+      "startMs": 31569,
+      "endMs": 34881,
+      "text": "两周那话时间还能接受",
+      "speakerLabel": "spk0"
+    },
+    {
+      "startMs": 35248,
+      "endMs": 39743,
+      "text": "我那让小李去把技术方案整理一下",
+      "speakerLabel": "spk0"
+    },
+    {
+      "startMs": 40018,
+      "endMs": 43653,
+      "text": "重点是把接人部分写清楚",
+      "speakerLabel": "spk1"
+    },
+    {
+      "startMs": 44110,
+      "endMs": 47424,
+      "text": "尤其是我现有系统的对接",
+      "speakerLabel": "spk1"
+    },
+    {
+      "startMs": 47870,
+      "endMs": 51560,
+      "text": "好，周五前给我初稿就行",
+      "speakerLabel": "spk0"
+    },
+    {
+      "startMs": 51968,
+      "endMs": 55336,
+      "text": "没问题，我人五上午发你",
+      "speakerLabel": "spk1"
+    },
+    {
+      "startMs": 55807,
+      "endMs": 59113,
+      "text": "另外服务器那边也有提前申请",
+      "speakerLabel": "spk0"
+    }
+  ]
+}

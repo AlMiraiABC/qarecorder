@@ -1,0 +1,120 @@
+# QARecorder
+
+智能自动语音记录工具：录音 → 转写 → 认人 → 入库 → 提问。
+
+当前状态：**设计完成，服务端主体可运行**。无需 Docker 即可跑通「上传 → 解码 → 分段 → 转写 → 检索 → 回放 → 打标签 → 导出 → 删除」的完整闭环；智能体的生成侧、声纹聚类、移动端与硬件尚未开始。
+
+## 目录
+
+| 路径 | 内容 |
+| --- | --- |
+| [docs/](docs/) | 需求、架构、数据库、隐私与各里程碑实施计划 |
+| [apps/server/](apps/server/) | 服务端（FastAPI），含不依赖 Docker 的本地演示入口 |
+| [infra/](infra/) | 本地开发环境、数据库迁移、Qdrant / Neo4j 初始化 |
+| [api/](api/) | OpenAPI 契约、[客户端接入指南](api/CLIENT.md)、生成的 TS 类型 |
+| [scripts/](scripts/) | 校验、迁移执行、冒烟检查 |
+| [tools/](tools/) | 单文件 HTML 页面，浏览器直接打开（见下方「本地试用」） |
+| [experiments/](experiments/) | 一次性技术验证，不进入产品代码 |
+| [AGENTS.md](AGENTS.md) | AI 编码 Agent 的项目开发规范 |
+
+`apps/` 与 `services/` 待技术栈确定后建立，规划见 [docs/plan.md](docs/plan.md)。
+
+## 快速开始
+
+需要 Docker Desktop、Node.js 20+、[Bun](https://bun.sh/) 与 [uv](https://docs.astral.sh/uv/)。
+
+```bash
+# 1. 启动四服务
+cd infra
+cp .env.example .env
+docker compose up -d
+
+# 2. 安装工具链
+cd ..
+bun install
+
+# 3. 应用数据库迁移
+bun run migrate
+
+# 4. 初始化向量库
+uv sync --directory infra
+uv run --directory infra python scripts/init_qdrant.py
+
+# 5. 初始化图库
+cat infra/neo4j/001_constraints.cypher | docker compose -f infra/docker-compose.yml exec -T neo4j \
+  cypher-shell -u neo4j -p qarecorder123 -f -
+cat infra/neo4j/002_predicates.cypher | docker compose -f infra/docker-compose.yml exec -T neo4j \
+  cypher-shell -u neo4j -p qarecorder123 -f -
+
+# 6. 冒烟检查
+bun run smoke
+```
+
+## 可用命令
+
+| 命令 | 说明 |
+| --- | --- |
+| `bun run validate` | 静态校验 OpenAPI 结构与 SQL 迁移语法，不依赖任何服务 |
+| `bun run migrate` | 按序应用 `infra/migrations`，幂等，已应用的跳过 |
+| `bun run smoke` | 检查四服务连通性、迁移状态、Qdrant 集合、级联删除语义 |
+| `bun run gen:client` | 从 OpenAPI 生成 TS 类型到 `api/generated/`；CI 会校验生成物与契约同步 |
+
+`bun run validate` 可在没有 Docker 的环境下运行，CI 与本地提交前都该跑。
+
+## 本地试用（无需 Docker）
+
+服务端有纯内存实现，不依赖 PostgreSQL / Qdrant / Neo4j / MinIO，ASR 用本地 faster-whisper 模型：
+
+```bash
+cd apps/server
+uv sync --extra dev
+uv run python dev_local.py                         # 监听 127.0.0.1:8000，token=dev-token
+```
+
+服务起来后，直接用浏览器打开下面任一页面（页面通过 CORS 直连 8000 端口）：
+
+| 页面 | 用途 |
+| --- | --- |
+| [tools/dev-console.html](tools/dev-console.html) | 分片上传音频、看音源与转写列表 |
+| [tools/timeline.html](tools/timeline.html) | 时间线 + 波形，播放跟随高亮，就地改错字 |
+| [tools/search.html](tools/search.html) | 语义检索：问一句话，找到原话并直接播放 |
+| [tools/library.html](tools/library.html) | 库管理：删除范围预览（dryRun）、导出下载、打标签并查看命中句 |
+| [tools/speakers.html](tools/speakers.html) | 说话人：建档、改名转正、合并（不可撤销，有确认弹窗）、看声纹样本 |
+| [tools/chat.html](tools/chat.html) | 问答：流式答案、点引用直接播放、写操作确认 |
+| [tools/annotate.html](tools/annotate.html) | 逐句校对并导出 `golden.jsonl`（含说话人标记），供 [experiments/asr-spike](experiments/asr-spike/) 评测 |
+
+内存实现的数据在进程退出后丢失，仅供本地调试与演示。
+
+## 设计要点
+
+- 正文只存 PostgreSQL 一份，Qdrant 与 Neo4j 只存 embedding 与指针
+- 偏移单位统一为毫秒，跨编码跨采样率一致
+- 检索答案必须带引用，无法保证引用时降级为原文片段
+- 删除走任务化异步清理，最终一致而非同步删除
+- 删除不开放给智能体，避免模型误解指令造成不可逆误删
+- 音源可抽象为 provider：文件导入、手机录音、外设共用同一条链路，外设是可选增强而非前提
+
+详见 [docs/README.md](docs/README.md)。
+
+## 进度
+
+| 里程碑 | 设计 | 代码 |
+| --- | --- | --- |
+| M0 工程基座 | 完成 | 完成：compose、10 份迁移、Qdrant/Neo4j 初始化、校验脚本、CI 三个 job；`tests/test_contract.py` 保证「契约里有的路由，实现必须有」 |
+| M1 转写闭环 | 完成 | 主体完成：分片上传、解码、VAD、切句、ASR、队列、回放、波形；长录音按窗口流式解码（内存不随录音时长增长）。**说话人标签未产出**（属 M2 diarization），评测待真实录音标注 |
+| M2 声纹 | 完成 | 部分实现：说话人 CRUD（含占位转正）、合并、声纹样本读写。声纹提取与聚类未开始 |
+| M3 知识库 | 完成 | 部分实现：向量+术语两路召回、时间衰减、中文时间意图、`/v1/search`；术语表与标签 CRUD、按标签定位到句。图召回、rerank 未做 |
+| M4 客户端 | 完成 | 未实现：分级场景与上传策略已定，待移动端工程 |
+| M5 设备接入 | 完成 | 音源抽象已在服务端实现；外设部分待硬件 |
+| M6 智能体与合规 | 完成 | 部分实现：会话与消息、写操作提议→确认→执行状态机（含「新提议顶替旧的」）、按范围删除（`dryRun` 默认开启）、导出（`manifest.json`/`transcripts.jsonl`/`speakers.json`，7 天过期并自动清理）。摘要任务与工具循环需 LLM，未做 |
+
+部署侧的三个缺口不在代码里，但会影响上线：**传输 TLS、音频静态加密、磁盘级加密**均未配置，
+详见 [docs/privacy.md](docs/privacy.md) 的实现状态表。容器内跑明文协议是常规做法，
+但必须有终结层；在补齐之前 `prod` 不该对外暴露端口。
+
+里程碑之间有三块东西一直是空的，原因各不相同：
+
+- **声纹聚类与说话人标签（M2 → M1 回填）**：管线里的 `speaker_label` 字段一直是空的。Whisper 只做识别不做 diarization，要有标签得先做声纹提取与聚类。
+- **转写准确率（M1 评测）**：真实录音已就位，等人工标注出 CER 才能判定模型选型。
+- **生成答案与工具循环（M6）**：缺 LLM。没有模型时可以返回检索片段（设计里写明的降级路径），但不能凭空生成带引用的答案。
+- **移动端与硬件（M4/M5）**：缺设备与前端工程。

@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>QARecorder 标注校对</title>
+<style>
+  :root { color-scheme: light dark; --line: rgba(128,128,128,.25); }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.6 system-ui, "Segoe UI", sans-serif; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 15px; margin: 0; }
+  input, button, select { padding: 5px 10px; font: inherit; }
+  input[type=password] { width: 110px; }
+  input[type=number] { width: 90px; }
+  #status { opacity: .7; font-size: 12px; margin-left: auto; }
+  main { flex: 1; overflow-y: auto; padding: 8px 0 24px; }
+  .row { display: flex; gap: 10px; padding: 6px 16px; align-items: flex-start; border-left: 3px solid transparent; }
+  .row.active { background: rgba(90,140,255,.14); border-left-color: rgb(90,140,255); }
+  .row .ts { font-variant-numeric: tabular-nums; opacity: .55; font-size: 12px; min-width: 78px; padding-top: 8px; }
+  .row .spk { width: 46px; text-align: center; margin-top: 4px; padding: 3px 4px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; }
+  .row textarea { flex: 1; font: inherit; padding: 6px 8px; resize: vertical; min-height: 38px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; }
+  .row .play { font-size: 12px; padding: 3px 8px; margin-top: 4px; }
+  footer { border-top: 1px solid var(--line); padding: 8px 16px; display: flex; gap: 10px; align-items: center; }
+  audio { flex: 1; }
+  .hint { padding: 6px 16px 0; font-size: 12px; opacity: .65; }
+</style>
+</head>
+<body>
+<header>
+  <h1>标注校对</h1>
+  <input id="token" type="password" value="dev-token" />
+  <label>音频源 <input id="audioId" type="number" min="1" placeholder="id" /></label>
+  <button id="load">加载转写</button>
+  <label>从第 <input id="sliceFrom" type="number" min="1" value="1" /> 句</label>
+  <label>取 <input id="sliceTake" type="number" min="0" value="0" /> 句</label>
+  <label>步长 <input id="sliceStep" type="number" min="1" value="1" /></label>
+  <label title="不勾时点 ▶ 只播这一句，播完就停；勾上则一直播下去"><input id="loopAll" type="checkbox" /> 连续播放</label>
+  <label>文件名 <input id="audioName" type="text" value="recording.wav" /></label>
+  <button id="export">导出 golden.jsonl</button>
+  <button id="clearSaved" title="只清本地进度存档，不影响当前页面已改的内容">清除进度</button>
+  <span id="status">未加载</span>
+</header>
+<div class="hint">
+  把 ASR 输出当草稿：听一遍、改错字、必要时调 <code>startMs</code>/<code>endMs</code>（可直接改数字）。
+  双人通话请顺手在「人」格里标 A/B，这是声纹分离（M2）唯一的对照答案。
+  导出前确认「文件名」与预测文件的 <code>audio</code> 字段一致，评测才能对上。
+  「取」填 0 表示整段；想覆盖整段又不想全标，把「步长」调大（如 3）抽稀。
+  跑分时加 <code>--crop-pred</code> 即可（标注带 <code>id</code> 时会按 id 精确配对）。
+</div>
+<main id="rows"></main>
+<footer><audio id="player" controls></audio></footer>
+
+<script>
+const API = 'http://127.0.0.1:8000';
+const $ = (id) => document.getElementById(id);
+const auth = () => ({ Authorization: 'Bearer ' + $('token').value });
+const state = {
+  allItems: [],
+  items: [],
+  original: new Map(),
+  audioId: null,
+  activeId: null,
+  stopAtMs: null,
+  playingStartMs: null,
+};
+let programmaticSeek = false;
+const STORE_PREFIX = 'qarecorder.annotate.';
+let saveTimer = null;
+
+function storeKey() { return STORE_PREFIX + ($('audioId').value || '0'); }
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveEdits, 700);
+}
+
+/** 只存改动过的句子，key 按音频源，这样换切片加载时进度不会互相覆盖。 */
+function saveEdits() {
+  try {
+    const edits = {};
+    for (const item of state.allItems) {
+      const origin = state.original.get(item.id);
+      if (!origin) continue;
+      const spk = item.speakerLabel ?? null;
+      const changed = origin.text !== item.text
+        || origin.startMs !== item.audioStartOffset
+        || origin.endMs !== item.audioEndOffset
+        || origin.speakerLabel !== spk;
+      if (!changed) continue;
+      edits[item.id] = {
+        text: item.text,
+        startMs: item.audioStartOffset,
+        endMs: item.audioEndOffset,
+        speakerLabel: spk,
+      };
+    }
+    localStorage.setItem(storeKey(), JSON.stringify({
+      savedAt: Date.now(),
+      lastActiveId: state.activeId,
+      edits,
+    }));
+  } catch (e) {
+    /* 隐私模式下 localStorage 可能抛异常，进度保存不能影响标注 */
+  }
+}
+
+function restoreEdits() {
+  let payload = null;
+  try {
+    const raw = localStorage.getItem(storeKey());
+    if (!raw) return { restored: 0, lastActiveId: null };
+    payload = JSON.parse(raw);
+  } catch (e) {
+    return { restored: 0, lastActiveId: null };
+  }
+  const edits = payload.edits || {};
+  let restored = 0;
+  for (const item of state.allItems) {
+    const e = edits[item.id];
+    if (!e) continue;
+    item.text = e.text;
+    item.audioStartOffset = e.startMs;
+    item.audioEndOffset = e.endMs;
+    item.speakerLabel = e.speakerLabel ?? null;
+    restored += 1;
+  }
+  return { restored, lastActiveId: payload.lastActiveId ?? null };
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, { ...opts, headers: { ...auth(), ...(opts.headers || {}) } });
+  if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 160)}`);
+  return res;
+}
+
+function fmtTime(ms) {
+  const s = Math.floor(ms / 1000);
+  return `${String(Math.floor(s / 60)).padStart(2,'0')}:${String(s % 60).padStart(2,'0')}.${String(ms % 1000).padStart(3,'0')}`;
+}
+
+function autoGrow(ta) {
+  ta.style.height = 'auto';
+  ta.style.height = `${ta.scrollHeight}px`;
+}
+
+function render() {
+  const box = $('rows');
+  box.innerHTML = '';
+  if (!state.items.length) {
+    box.innerHTML = '<div class="hint">没有转写。确认音频源 id 正确、且该音频已完成转写。</div>';
+    return;
+  }
+
+  for (const item of state.items) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.dataset.id = item.id;
+
+    const ts = document.createElement('span');
+    ts.className = 'ts';
+    ts.textContent = fmtTime(item.audioStartOffset);
+
+    const spk = document.createElement('input');
+    spk.className = 'spk';
+    spk.type = 'text';
+    spk.maxLength = 4;
+    spk.placeholder = '人';
+    spk.title = '说话人标记，例如 A / B';
+    spk.value = item.speakerLabel ?? '';
+    spk.oninput = () => { item.speakerLabel = spk.value.trim() || null; scheduleSave(); };
+
+    const timing = document.createElement('span');
+    timing.className = 'ts';
+    const startIn = document.createElement('input');
+    startIn.type = 'number';
+    startIn.value = item.audioStartOffset;
+    startIn.style.width = '72px';
+    startIn.onchange = () => { item.audioStartOffset = Number(startIn.value) || 0; scheduleSave(); };
+    const endIn = document.createElement('input');
+    endIn.type = 'number';
+    endIn.value = item.audioEndOffset;
+    endIn.style.width = '72px';
+    endIn.onchange = () => { item.audioEndOffset = Number(endIn.value) || 0; scheduleSave(); };
+    timing.append(startIn, document.createTextNode(' → '), endIn);
+
+    const ta = document.createElement('textarea');
+    ta.value = item.text;
+    ta.oninput = () => { item.text = ta.value; autoGrow(ta); scheduleSave(); };
+    ta.onfocus = () => setActive(item.id);
+    requestAnimationFrame(() => autoGrow(ta));
+
+    const play = document.createElement('button');
+    play.className = 'play';
+    play.textContent = '▶';
+    play.onclick = () => playItem(item);
+
+    row.append(ts, spk, play, ta, timing);
+    box.appendChild(row);
+  }
+}
+
+function setActive(id) {
+  state.activeId = id;
+  document.querySelectorAll('.row.active').forEach((el) => el.classList.remove('active'));
+  const row = document.querySelector(`.row[data-id="${id}"]`);
+  if (row) row.classList.add('active');
+  scheduleSave();
+}
+
+async function playItem(item) {
+  try {
+    const ref = await (await api(`/v1/transcripts/${item.id}/playback`)).json();
+    const player = $('player');
+    if (state.audioId !== ref.audioSourceId) {
+      const res = await api(`/v1/audio-sources/${ref.audioSourceId}/content`);
+      player.src = URL.createObjectURL(await res.blob());
+      state.audioId = ref.audioSourceId;
+      await new Promise((resolve) => { player.onloadedmetadata = resolve; });
+    }
+    programmaticSeek = true;
+    player.currentTime = ref.offsetMs / 1000;
+    state.playingStartMs = ref.offsetMs;
+    // 留 300ms 尾巴，免得句末的字被切掉
+    state.stopAtMs = $('loopAll').checked ? null : item.audioEndOffset + 300;
+    await player.play();
+    setActive(item.id);
+  } catch (e) {
+    $('status').textContent = '播放失败：' + e.message;
+  }
+}
+
+// 自己拖动进度条时取消单句停止点，否则会在不相干的位置突然停住
+$('player').onseeked = () => {
+  const player = $('player');
+  if (programmaticSeek) {
+    programmaticSeek = false;
+    return;
+  }
+  const ms = player.currentTime * 1000;
+  if (state.playingStartMs === null || Math.abs(ms - state.playingStartMs) > 800) {
+    state.stopAtMs = null;
+  }
+};
+
+$('player').ontimeupdate = () => {
+  const player = $('player');
+  const ms = player.currentTime * 1000;
+
+  if (state.stopAtMs !== null && ms >= state.stopAtMs) {
+    player.pause();
+    state.stopAtMs = null;
+  }
+  if (!state.items.length) return;
+
+  let current = null;
+  for (const item of state.items) {
+    if (item.audioStartOffset <= ms) current = item;
+    else break;
+  }
+  if (current && current.id !== state.activeId) setActive(current.id);
+};
+
+$('load').onclick = async () => {
+  const id = Number($('audioId').value);
+  if (!id) { $('status').textContent = '先填音频源 id'; return; }
+  $('status').textContent = '加载中…';
+  try {
+    const items = [];
+    let cursor = null;
+    for (let i = 0; i < 50; i++) {
+      const qs = new URLSearchParams({ limit: '200' });
+      if (cursor) qs.set('cursor', String(cursor));
+      const body = await (await api('/v1/transcripts?' + qs)).json();
+      items.push(...body.items.filter((t) => t.audioSourceId === id));
+      cursor = body.nextCursor;
+      if (!cursor) break;
+    }
+    state.allItems = items.sort((a, b) => a.audioStartOffset - b.audioStartOffset);
+    state.original = new Map(state.allItems.map((i) => [i.id, {
+      text: i.text,
+      startMs: i.audioStartOffset,
+      endMs: i.audioEndOffset,
+      speakerLabel: i.speakerLabel ?? null,
+    }]));
+    const restored = restoreEdits();
+    state.audioId = null;
+    applySlice();
+    if (restored.restored) {
+      $('status').textContent += `　已恢复 ${restored.restored} 处上次未导出的修改`;
+    }
+    if (restored.lastActiveId != null) {
+      const row = document.querySelector(`.row[data-id="${restored.lastActiveId}"]`);
+      if (row) {
+        row.scrollIntoView({ block: 'center' });
+        setActive(restored.lastActiveId);
+        $('status').textContent += '　已跳回上次标到的位置';
+      }
+    }
+  } catch (e) {
+    $('status').textContent = '加载失败：' + e.message;
+  }
+};
+
+function applySlice() {
+  const from = Math.max(1, Number($('sliceFrom').value) || 1);
+  const take = Math.max(0, Number($('sliceTake').value) || 0);
+  const step = Math.max(1, Number($('sliceStep').value) || 1);
+  const start = from - 1;
+  let picked = state.allItems.slice(start);
+  if (step > 1) picked = picked.filter((_, i) => i % step === 0);
+  state.items = take ? picked.slice(0, take) : picked;
+  render();
+  if (!state.allItems.length) {
+    $('status').textContent = '没有转写';
+    return;
+  }
+  if (!state.items.length) {
+    $('status').textContent = `共 ${state.allItems.length} 句，按当前范围取不到句子`;
+    return;
+  }
+  const head = fmtTime(state.items[0].audioStartOffset);
+  const tail = fmtTime(state.items[state.items.length - 1].audioEndOffset);
+  const covered = (state.items[state.items.length - 1].audioEndOffset - state.items[0].audioStartOffset) / 1000;
+  $('status').textContent =
+    `${state.items.length} 句待校对，跨 ${head}–${tail}（约 ${(covered / 60).toFixed(1)} 分钟，共 ${state.allItems.length} 句）`;
+}
+
+$('sliceFrom').onchange = applySlice;
+$('sliceTake').onchange = applySlice;
+$('sliceStep').onchange = applySlice;
+
+$('clearSaved').onclick = () => {
+  try {
+    localStorage.removeItem(storeKey());
+    $('status').textContent = '已清除本地进度存档（页面上的修改还在，重新加载会从服务端重来）';
+  } catch (e) {
+    $('status').textContent = '清除失败：' + e.message;
+  }
+};
+
+$('export').onclick = () => {
+  if (!state.items.length) { $('status').textContent = '没有可导出的内容'; return; }
+  const name = $('audioName').value.trim() || 'recording.wav';
+  const lines = state.items
+    .filter((i) => i.text.trim())
+    .map((i) => JSON.stringify({
+      id: i.id,
+      audio: name,
+      startMs: i.audioStartOffset,
+      endMs: i.audioEndOffset,
+      text: i.text.trim(),
+      speakerLabel: i.speakerLabel ?? null,
+    }));
+  const blob = new Blob([lines.join('\n') + '\n'], { type: 'application/x-ndjson' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'golden.jsonl';
+  a.click();
+  $('status').textContent = `已导出 ${lines.length} 句`;
+};
+</script>
+</body>
+</html>

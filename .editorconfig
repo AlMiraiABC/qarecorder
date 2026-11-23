@@ -1,0 +1,32 @@
+root = true
+
+# 默认：文档使用 CRLF
+[*]
+charset = utf-8
+end_of_line = crlf
+insert_final_newline = true
+indent_style = space
+indent_size = 2
+trim_trailing_whitespace = true
+
+[*.md]
+trim_trailing_whitespace = false
+
+# 代码与配置使用 LF：CI 在 Linux 上执行，CRLF 会让 shell 与解释器报错
+[*.{json,yml,yaml,mjs,js,ts,py,sh,toml,sql,cypher,html}]
+end_of_line = lf
+
+[.env.example]
+end_of_line = lf
+
+[.gitignore]
+end_of_line = lf
+
+[.editorconfig]
+end_of_line = lf
+
+[.github/**]
+end_of_line = lf
+
+[*.ps1]
+end_of_line = crlf

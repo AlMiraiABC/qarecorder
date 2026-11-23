@@ -1,0 +1,1559 @@
+openapi: 3.0.3
+info:
+  title: QARecorder API
+  version: 0.1.0
+  description: |
+    M0 阶段固定契约，实现按 docs/plan/M0.md 的端点表分期落地。
+    约定：时间为 RFC 3339 UTC；错误为 application/problem+json；
+    分页用游标；所有查询强制按当前用户过滤。
+servers:
+  - url: http://localhost:8080
+    description: 本地开发
+security:
+  - bearerAuth: []
+tags:
+  - name: basic
+  - name: audio
+  - name: transcript
+  - name: speaker
+  - name: tag
+  - name: terminology
+  - name: search
+  - name: chat
+  - name: deletion
+  - name: export
+
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [basic]
+      summary: 三库连通性汇总
+      security: []
+      responses:
+        "200":
+          description: 各依赖健康状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, dependencies]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok, degraded]
+                  dependencies:
+                    type: object
+                    additionalProperties:
+                      type: string
+                      enum: [ok, down]
+
+  /v1/me:
+    get:
+      operationId: getMe
+      tags: [basic]
+      summary: 当前用户与配额
+      responses:
+        "200":
+          description: 用户信息
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/audio-sources:
+    get:
+      operationId: listAudioSources
+      tags: [audio]
+      summary: 按时间范围分页列出音频源
+      parameters:
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 音频源分页
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AudioSource"
+                  nextCursor:
+                    type: integer
+                    nullable: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createAudioSource
+      tags: [audio]
+      summary: 创建音频源元数据并申请上传地址
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AudioSourceCreate"
+      responses:
+        "201":
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, uploadUrl, partSize]
+                properties:
+                  id:
+                    type: integer
+                    format: int64
+                  uploadUrl:
+                    type: string
+                  partSize:
+                    type: integer
+                    format: int64
+                    description: 建议分片大小，字节
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/audio-sources/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getAudioSource
+      tags: [audio]
+      summary: 音频源详情
+      responses:
+        "200":
+          description: 详情
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioSource"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteAudioSource
+      tags: [audio]
+      summary: 级联删除音频源、转写、向量点、图节点与对象存储文件
+      responses:
+        "204":
+          description: 已删除
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/audio-sources/{id}/content:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getAudioSourceContent
+      tags: [audio]
+      summary: 下载音频内容，支持 HTTP Range
+      description: 客户端回放时按 offsetMs 定位，用 Range 请求目标区段即可，无需整文件下载。
+      parameters:
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+          example: bytes=0-1048575
+      responses:
+        "200":
+          description: 完整内容
+          content:
+            audio/ogg:
+              schema:
+                type: string
+                format: binary
+            audio/wav:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: 部分内容
+          headers:
+            Content-Range:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/audio-sources/{id}/waveform:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getWaveform
+      tags: [audio]
+      summary: 降采样波形包络
+      description: |
+        服务端解码后按固定分辨率缓存包络，不同 buckets 请求从缓存重采样，不重复解码。
+        peaks 与 rms 均已归一化到 0..1。
+      parameters:
+        - name: buckets
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2000
+            default: 400
+      responses:
+        "200":
+          description: 波形包络
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Waveform"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 音频尚未就绪
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /v1/audio-sources/{id}/parts:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: listAudioParts
+      tags: [audio]
+      summary: 已接收的分片，用于断点续传
+      responses:
+        "200":
+          description: 分片列表，按序号升序
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [parts]
+                properties:
+                  parts:
+                    type: array
+                    items:
+                      type: object
+                      required: [n, size, etag]
+                      properties:
+                        n:
+                          type: integer
+                          minimum: 1
+                        size:
+                          type: integer
+                          format: int64
+                        etag:
+                          type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/audio-sources/{id}/parts/{n}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: n
+        in: path
+        required: true
+        description: 分片序号，从 1 开始
+        schema:
+          type: integer
+          minimum: 1
+    put:
+      operationId: uploadAudioPart
+      tags: [audio]
+      summary: 上传分片，同序号覆盖（幂等）
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "204":
+          description: 已接收
+        "400":
+          description: 分片为空或序号越界
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 音频源状态不允许上传
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: 分片超过上限
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /v1/audio-sources/{id}/complete:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: completeAudioSource
+      tags: [audio]
+      summary: 提交上传完成，触发转写
+      description: |
+        服务端合并分片后按 sha256 校验整体内容，通过后建立转写任务。
+        同一音频源重复调用按重转写处理，结果整体覆盖。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [totalParts, sha256]
+              properties:
+                totalParts:
+                  type: integer
+                  minimum: 1
+                sha256:
+                  type: string
+                  description: 合并后完整文件的十六进制 sha256
+      responses:
+        "202":
+          description: 已进入转写队列
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status, sizeBytes, sha256]
+                properties:
+                  id:
+                    type: integer
+                    format: int64
+                  status:
+                    type: string
+                    enum: [ready]
+                  sizeBytes:
+                    type: integer
+                    format: int64
+                  sha256:
+                    type: string
+                  jobId:
+                    type: integer
+                    format: int64
+                    description: 转写任务 ID，可用它查询进度
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 分片缺失、校验失败或重复提交
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /v1/transcripts:
+    get:
+      operationId: listTranscripts
+      tags: [transcript]
+      summary: 按时间、说话人、标签过滤转写
+      parameters:
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - name: speakerId
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: tagId
+          in: query
+          description: >-
+            按标签过滤：返回标签时间所在的**那一条**转写。标签落在静音段时
+            退化为时间上最近的一条，不会返回整个音频源
+          schema:
+            type: integer
+            format: int64
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 转写分页
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Transcript"
+                  nextCursor:
+                    type: integer
+                    nullable: true
+
+  /v1/transcripts/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getTranscript
+      tags: [transcript]
+      summary: 单条转写详情
+      responses:
+        "200":
+          description: 详情
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transcript"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateTranscript
+      tags: [transcript]
+      summary: 修正文本或说话人
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                text:
+                  type: string
+                speakerId:
+                  type: integer
+                  format: int64
+                  nullable: true
+      responses:
+        "200":
+          description: 更新后的内容
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transcript"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/transcripts/{id}/playback:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getTranscriptPlayback
+      tags: [transcript]
+      summary: 回放定位
+      responses:
+        "200":
+          description: 定位信息
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlaybackRef"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/speakers:
+    get:
+      operationId: listSpeakers
+      tags: [speaker]
+      summary: 说话人列表
+      parameters:
+        - name: placeholder
+          in: query
+          required: false
+          description: 只返回未识别的占位条目，便于批量命名
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Speaker"
+    post:
+      operationId: createSpeaker
+      tags: [speaker]
+      summary: 创建说话人并注册声纹
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                sampleTranscriptIds:
+                  type: array
+                  items:
+                    type: integer
+                    format: int64
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Speaker"
+
+  /v1/speakers/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: updateSpeaker
+      tags: [speaker]
+      summary: 重命名说话人
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        "200":
+          description: 更新后的说话人
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Speaker"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteSpeaker
+      tags: [speaker]
+      summary: 删除说话人，关联转写置空
+      responses:
+        "204":
+          description: 已删除
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/speakers/{id}/merge:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: mergeSpeaker
+      tags: [speaker]
+      summary: 把源说话人合并进当前说话人
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceSpeakerId]
+              properties:
+                sourceSpeakerId:
+                  type: integer
+                  format: int64
+      responses:
+        "200":
+          description: 合并结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [movedTranscripts]
+                properties:
+                  movedTranscripts:
+                    type: integer
+
+  /v1/speakers/{id}/samples:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: listSpeakerSamples
+      tags: [speaker]
+      summary: 代表性声纹样本
+      responses:
+        "200":
+          description: 样本列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Transcript"
+    post:
+      operationId: addSpeakerSample
+      tags: [speaker]
+      summary: 添加声纹样本
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transcriptId]
+              properties:
+                transcriptId:
+                  type: integer
+                  format: int64
+      responses:
+        "201":
+          description: 已添加
+
+  /v1/tags:
+    get:
+      operationId: listTags
+      tags: [tag]
+      summary: 标签列表
+      responses:
+        "200":
+          description: 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Tag"
+    post:
+      operationId: createTag
+      tags: [tag]
+      summary: 创建标签
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TagInput"
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tag"
+
+  /v1/tags/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: updateTag
+      tags: [tag]
+      summary: 更新标签
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TagInput"
+      responses:
+        "200":
+          description: 更新后的标签
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tag"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteTag
+      tags: [tag]
+      summary: 删除标签
+      responses:
+        "204":
+          description: 已删除
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/terminology:
+    get:
+      operationId: listTerminology
+      tags: [terminology]
+      summary: 术语列表
+      responses:
+        "200":
+          description: 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Terminology"
+    post:
+      operationId: createTerminology
+      tags: [terminology]
+      summary: 新增术语
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TerminologyInput"
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Terminology"
+
+  /v1/terminology/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: updateTerminology
+      tags: [terminology]
+      summary: 更新术语
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TerminologyInput"
+      responses:
+        "200":
+          description: 更新后的术语
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Terminology"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteTerminology
+      tags: [terminology]
+      summary: 删除术语
+      responses:
+        "204":
+          description: 已删除
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/search:
+    post:
+      operationId: search
+      tags: [search]
+      summary: 语义检索（M3 落地）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query:
+                  type: string
+                from:
+                  type: string
+                  format: date-time
+                to:
+                  type: string
+                  format: date-time
+                speakerIds:
+                  type: array
+                  items:
+                    type: integer
+                    format: int64
+                topK:
+                  type: integer
+                  default: 8
+                  maximum: 50
+      responses:
+        "200":
+          description: 命中的转写片段，按相关度降序；组上下文需要时间顺序时由调用方自行排序
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TranscriptHit"
+                  appliedRange:
+                    allOf:
+                      - $ref: "#/components/schemas/AppliedRange"
+                    nullable: true
+                    description: >-
+                      实际生效的时间范围。请求显式传了 from/to 时为请求值；
+                      否则从问句里解析（如「上周三」）；两者都没有则为 null
+
+  /v1/chat/sessions:
+    get:
+      operationId: listChatSessions
+      tags: [chat]
+      summary: 会话列表，按最后活跃时间倒序
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 会话分页
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ChatSession"
+                  nextCursor:
+                    type: integer
+                    nullable: true
+    post:
+      operationId: createChatSession
+      tags: [chat]
+      summary: 新建会话，不继承任何历史
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+
+  /v1/chat/sessions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getChatSession
+      tags: [chat]
+      summary: 会话内容
+      responses:
+        "200":
+          description: 会话
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, messages]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  messages:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ChatMessage"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/chat/sessions/{id}/messages:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: sendChatMessage
+      tags: [chat]
+      summary: 发送消息，流式返回
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content:
+                  type: string
+      responses:
+        "200":
+          description: |
+            SSE 流。事件类型：
+            - `token`：答案增量文本
+            - `citation`：新增一条引用（transcriptId、absoluteTime、speaker）
+            - `tool_call`：模型发起工具调用（name、args）
+            - `tool_result`：工具返回（name、summary、failed）
+            - `action_proposed`：提议的写操作（actionId、actionType、preview），需客户端确认
+            - `done`：本轮结束（messageId）
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /v1/actions/{actionId}/confirm:
+    parameters:
+      - name: actionId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: confirmAction
+      tags: [chat]
+      summary: 确认并执行提议的写操作
+      description: 仅 status=pending 且未过期可确认。未确认的提议绝不落库。
+      responses:
+        "200":
+          description: 执行结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [done, failed]
+                  detail:
+                    type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 已处理或已过期
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /v1/actions/{actionId}/cancel:
+    parameters:
+      - name: actionId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: cancelAction
+      tags: [chat]
+      summary: 取消提议的写操作
+      responses:
+        "204":
+          description: 已取消
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/deletions:
+    post:
+      operationId: createDeletion
+      tags: [deletion]
+      summary: 按范围批量删除，异步清理三库
+      description: 不提供智能体工具入口，避免模型误解指令造成误删。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeletionRequest"
+      responses:
+        "200":
+          description: 影响范围统计；dryRun 为 true 时只统计不执行
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [affectedAudioSources, affectedTranscripts, purgeTaskCount]
+                properties:
+                  affectedAudioSources:
+                    type: integer
+                  affectedTranscripts:
+                    type: integer
+                  purgeTaskCount:
+                    type: integer
+
+  /v1/jobs:
+    post:
+      operationId: createJob
+      tags: [export]
+      summary: 创建异步任务（导出或超长范围总结）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobCreate"
+      responses:
+        "202":
+          description: 已入队
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AsyncJob"
+
+  /v1/jobs/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getJob
+      tags: [export]
+      summary: 任务状态与结果
+      responses:
+        "200":
+          description: 任务详情
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AsyncJob"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/jobs/{id}/download:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: downloadJobArtifact
+      tags: [export]
+      summary: 下载导出产物，重定向到对象存储预签名地址
+      responses:
+        "302":
+          description: 重定向到预签名地址（对象存储可用时）
+        "200":
+          description: 直接回传产物；对象存储无预签名能力时（如本地内存实现）走这条路
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 任务未完成或产物已过期
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    From:
+      name: from
+      in: query
+      description: 起始时间，含
+      schema:
+        type: string
+        format: date-time
+    To:
+      name: to
+      in: query
+      description: 结束时间，不含
+      schema:
+        type: string
+        format: date-time
+    Cursor:
+      name: cursor
+      in: query
+      description: 上一页最后一条 id
+      schema:
+        type: integer
+        format: int64
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        default: 50
+        minimum: 1
+        maximum: 200
+
+  responses:
+    Unauthorized:
+      description: 未认证
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: 资源不存在或不属于当前用户
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+
+    Me:
+      type: object
+      required: [id, displayName, timezone]
+      properties:
+        id:
+          type: integer
+          format: int64
+        displayName:
+          type: string
+        timezone:
+          type: string
+          example: Asia/Shanghai
+
+    AudioSourceCreate:
+      type: object
+      required: [absoluteStartDateTime, absoluteEndDateTime]
+      properties:
+        absoluteStartDateTime:
+          type: string
+          format: date-time
+        absoluteEndDateTime:
+          type: string
+          format: date-time
+        scenes:
+          type: array
+          description: 客户端本地场景标注，服务端只存储不解释
+          maxItems: 500
+          items:
+            $ref: "#/components/schemas/SceneAnnotation"
+        metadata:
+          type: object
+          additionalProperties: true
+
+    Waveform:
+      type: object
+      required: [audioSourceId, durationMs, buckets, peaks, rms]
+      properties:
+        audioSourceId:
+          type: integer
+          format: int64
+        durationMs:
+          type: integer
+          format: int64
+        buckets:
+          type: integer
+        peaks:
+          type: array
+          description: 每桶绝对峰值，已归一化到 0..1
+          items:
+            type: number
+            format: float
+            minimum: 0
+            maximum: 1
+        rms:
+          type: array
+          description: 每桶均方根，已归一化到 0..1
+          items:
+            type: number
+            format: float
+            minimum: 0
+            maximum: 1
+
+    SceneAnnotation:
+      type: object
+      required: [offsetMs, labels]
+      properties:
+        offsetMs:
+          type: integer
+          format: int64
+          description: 相对本段起点的毫秒数
+        durationMs:
+          type: integer
+          format: int64
+          description: 分析窗口长度，YAMNet 固定 960
+        labels:
+          type: array
+          maxItems: 3
+          items:
+            type: string
+            enum: [speech, music, noise, traffic, indoor, outdoor]
+        score:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+
+    AudioSource:
+      type: object
+      required:
+        - id
+        - absoluteStartDateTime
+        - absoluteEndDateTime
+        - status
+        - createdAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        absoluteStartDateTime:
+          type: string
+          format: date-time
+        absoluteEndDateTime:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [pending, ready, failed]
+          description: pending 为未完成上传；ready 后可回放与转写
+        sizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+        sha256:
+          type: string
+          nullable: true
+        metadata:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+
+    Transcript:
+      type: object
+      required:
+        - id
+        - text
+        - absoluteStartDateTime
+        - absoluteEndDateTime
+        - audioSourceId
+        - audioStartOffset
+        - audioEndOffset
+      properties:
+        id:
+          type: integer
+          format: int64
+        text:
+          type: string
+        absoluteStartDateTime:
+          type: string
+          format: date-time
+        absoluteEndDateTime:
+          type: string
+          format: date-time
+        audioSourceId:
+          type: integer
+          format: int64
+        audioStartOffset:
+          type: integer
+          format: int64
+          description: 距音频源起点的毫秒数，含
+        audioEndOffset:
+          type: integer
+          format: int64
+          description: 距音频源起点的毫秒数，不含
+        speakerId:
+          type: integer
+          format: int64
+          nullable: true
+        speakerLabel:
+          type: string
+          nullable: true
+          description: 说话人分离标签（如 spk1），M2 解析为 speakerId 后清空
+
+    TranscriptHit:
+      allOf:
+        - $ref: "#/components/schemas/Transcript"
+        - type: object
+          required: [score]
+          properties:
+            score:
+              type: number
+              format: float
+            source:
+              type: string
+              enum: [vector, term, both]
+              description: 命中来源。term 表示术语表精确匹配，both 表示两路都命中
+
+    AppliedRange:
+      type: object
+      description: 检索实际使用的时间范围。字段不用 from/to：两个名字既是 Python 关键字，也与查询参数重名
+      required: [rangeStart, rangeEnd, label]
+      properties:
+        rangeStart:
+          type: string
+          format: date-time
+        rangeEnd:
+          type: string
+          format: date-time
+        label:
+          type: string
+          description: 人类可读的来源，如「上周三」或「请求指定」
+
+    PlaybackRef:
+      type: object
+      required: [audioSourceId, offsetMs, absoluteTime]
+      properties:
+        audioSourceId:
+          type: integer
+          format: int64
+        offsetMs:
+          type: integer
+          format: int64
+          description: 距该音频源起点的毫秒数，客户端用 Range 请求定位
+        absoluteTime:
+          type: string
+          format: date-time
+
+    Speaker:
+      type: object
+      required: [id, name, isPlaceholder]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        isPlaceholder:
+          type: boolean
+          description: 未识别占位条目，重命名后转正
+        sampleCount:
+          type: integer
+        updatedAt:
+          type: string
+          format: date-time
+
+    Tag:
+      type: object
+      required: [id, name, absoluteDateTime]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        description:
+          type: string
+        absoluteDateTime:
+          type: string
+          format: date-time
+        audioSourceId:
+          type: integer
+          format: int64
+          nullable: true
+        audioOffset:
+          type: integer
+          format: int64
+          nullable: true
+
+    TagInput:
+      type: object
+      required: [name, absoluteDateTime]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        absoluteDateTime:
+          type: string
+          format: date-time
+        audioSourceId:
+          type: integer
+          format: int64
+          nullable: true
+        audioOffset:
+          type: integer
+          format: int64
+          nullable: true
+
+    Terminology:
+      type: object
+      required: [id, vocab]
+      properties:
+        id:
+          type: integer
+          format: int64
+        vocab:
+          type: string
+        description:
+          type: string
+
+    TerminologyInput:
+      type: object
+      required: [vocab]
+      properties:
+        vocab:
+          type: string
+        description:
+          type: string
+
+    ChatMessage:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+        citations:
+          type: array
+          items:
+            type: object
+            properties:
+              transcriptId:
+                type: integer
+                format: int64
+              absoluteTime:
+                type: string
+                format: date-time
+              speaker:
+                type: string
+
+    ChatSession:
+      type: object
+      required: [id, createdAt, lastActiveAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        lastActiveAt:
+          type: string
+          format: date-time
+        messageCount:
+          type: integer
+
+    DeletionRequest:
+      type: object
+      description: 至少指定一个筛选条件，空条件拒绝执行
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        speakerId:
+          type: integer
+          format: int64
+        tagId:
+          type: integer
+          format: int64
+        audioSourceIds:
+          type: array
+          items:
+            type: integer
+            format: int64
+        dryRun:
+          type: boolean
+          default: false
+          description: 只统计影响范围，不实际删除
+
+    JobCreate:
+      type: object
+      required: [jobType]
+      properties:
+        jobType:
+          type: string
+          enum: [export, summarize]
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        speakerId:
+          type: integer
+          format: int64
+        tagId:
+          type: integer
+          format: int64
+        includeAudio:
+          type: boolean
+          default: true
+          description: 仅 jobType=export 有效
+
+    AsyncJob:
+      type: object
+      required: [id, jobType, status, progress]
+      properties:
+        id:
+          type: string
+          format: uuid
+        jobType:
+          type: string
+          enum: [export, summarize]
+        status:
+          type: string
+          enum: [pending, running, done, failed]
+        progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+        sizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+        downloadUrl:
+          type: string
+          nullable: true
+        result:
+          type: object
+          nullable: true
+          description: jobType=summarize 时的摘要与引用
+          additionalProperties: true
+        error:
+          type: string
+          nullable: true
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true

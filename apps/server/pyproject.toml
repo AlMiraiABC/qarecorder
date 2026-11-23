@@ -1,0 +1,74 @@
+[project]
+name = "qarecorder-server"
+version = "0.1.0"
+description = "QARecorder 服务端"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "asyncpg>=0.30",
+    "boto3>=1.35",
+    "httpx>=0.27",
+    "structlog>=24.4",
+    "numpy>=1.26",
+    # 上界不能放开：faster-whisper 1.2.x 与 av>=16 不兼容
+    # （TypeError: open() got an unexpected keyword argument 'metadata_errors'）。
+    # 区间内取到 15.1.0，已用 317 个测试与 17 分钟真实录音验证可用。
+    "av>=12,<16",
+    # Silero VAD 复用 faster-whisper 的实现；M1 起转写也用它
+    "faster-whisper>=1.1",
+    # 文本向量化（M3 检索）：onnxruntime 后端，不引入 torch
+    "fastembed>=0.9",
+    # Windows 没有系统时区数据库，zoneinfo 需要这份数据
+    "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.7",
+    "mypy>=1.13",
+    # 集成测试：不依赖 Docker
+    "moto[server]>=5.0",
+    "pgserver>=0.1.4",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+# RUF001-003 会把中文全角标点判为易混淆字符；本项目注释与文案以中文为主
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["asyncpg.*", "boto3.*", "botocore.*", "faster_whisper.*", "fastembed.*"]
+ignore_missing_imports = true
+
+# av 的类型标注在 15.x 已完整（open / AudioResampler / AudioFrame 均可导入），
+# 所以 decode.py 不需要再豁免 attr-defined。若把 av 降到 12.x 需要重新加回豁免。
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "integration: 需要外部进程（moto / 嵌入式 PostgreSQL），无 Docker 也能跑",
+]

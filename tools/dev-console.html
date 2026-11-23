@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>QARecorder 开发控制台</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.6 system-ui, "Segoe UI", sans-serif; margin: 0; padding: 24px; max-width: 900px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .hint { opacity: .7; margin-bottom: 16px; }
+  section { border: 1px solid rgba(128,128,128,.35); border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; }
+  section h2 { font-size: 14px; margin: 0 0 10px; opacity: .8; }
+  input[type=text], input[type=password] { padding: 6px 8px; width: 220px; }
+  button { padding: 6px 14px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #log { font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre-wrap; opacity: .85; max-height: 120px; overflow: auto; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { padding: 8px 10px; border-radius: 6px; cursor: pointer; display: flex; gap: 12px; align-items: baseline; }
+  li:hover { background: rgba(128,128,128,.15); }
+  .t { font-variant-numeric: tabular-nums; opacity: .6; font-size: 12px; min-width: 92px; }
+  .txt { flex: 1; }
+  .badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: rgba(128,128,128,.25); }
+  audio { width: 100%; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>QARecorder 开发控制台</h1>
+<div class="hint">连的是 <code>apps/server/dev_local.py</code>：内存存储 + 真实 ASR，重启即清空。</div>
+
+<section>
+  <h2>连接</h2>
+  <input id="base" type="text" value="http://127.0.0.1:8000" />
+  <input id="token" type="password" placeholder="token" value="dev-token" />
+  <button id="ping">检查连接</button>
+  <span id="status"></span>
+</section>
+
+<section>
+  <h2>上传音频</h2>
+  <input id="file" type="file" accept="audio/*" />
+  <button id="upload" disabled>上传并转写</button>
+  <div id="log"></div>
+</section>
+
+<section>
+  <h2>转写列表 <span class="badge" id="count">0</span></h2>
+  <button id="refresh">刷新</button>
+  <ul id="list"></ul>
+  <audio id="player" controls hidden></audio>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const log = (msg) => { $('log').textContent = msg + '\n' + $('log').textContent; };
+
+const auth = () => ({ Authorization: 'Bearer ' + $('token').value });
+const base = () => $('base').value.replace(/\/$/, '');
+
+async function api(path, opts = {}) {
+  const res = await fetch(base() + path, { ...opts, headers: { ...auth(), ...(opts.headers || {}) } });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`${res.status} ${text.slice(0, 200)}`);
+  }
+  return res;
+}
+
+$('ping').onclick = async () => {
+  try {
+    const body = await (await api('/v1/me')).json();
+    $('status').textContent = ` 已连接：${body.displayName}`;
+  } catch (e) {
+    $('status').textContent = ' 连接失败';
+    log('连接失败：' + e.message);
+  }
+};
+
+$('file').onchange = () => { $('upload').disabled = !$('file').files.length; };
+
+$('upload').onclick = async () => {
+  const file = $('file').files[0];
+  if (!file) return;
+  $('upload').disabled = true;
+  try {
+    // 用文件修改时间作为起点，时长按 16kHz/16bit 单声道估算
+    const start = new Date(file.lastModified);
+    const seconds = Math.max(1, Math.round(file.size / 32000));
+    const end = new Date(start.getTime() + seconds * 1000);
+
+    log(`创建音频源 ${file.name}（约 ${seconds}s）`);
+    const created = await (await api('/v1/audio-sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ absoluteStartDateTime: start.toISOString(), absoluteEndDateTime: end.toISOString() }),
+    })).json();
+
+    const partSize = 1024 * 1024;
+    const total = Math.ceil(file.size / partSize);
+    for (let n = 1; n <= total; n++) {
+      const chunk = file.slice((n - 1) * partSize, n * partSize);
+      await api(`/v1/audio-sources/${created.id}/parts/${n}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: chunk,
+      });
+      log(`分片 ${n}/${total} 已上传`);
+    }
+
+    const buffer = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest('SHA-256', buffer);
+    const sha256 = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+    const done = await (await api(`/v1/audio-sources/${created.id}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ totalParts: total, sha256 }),
+    })).json();
+    log(`已提交，任务 #${done.jobId}；等待转写…`);
+
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const items = await list();
+      if (items.length) { log(`转写完成，共 ${items.length} 条`); break; }
+    }
+  } catch (e) {
+    log('失败：' + e.message);
+  } finally {
+    $('upload').disabled = false;
+  }
+};
+
+async function list() {
+  const body = await (await api('/v1/transcripts?limit=200')).json();
+  const items = body.items || [];
+  $('count').textContent = items.length;
+  const ul = $('list');
+  ul.innerHTML = '';
+  for (const it of items) {
+    const li = document.createElement('li');
+    const t = document.createElement('span');
+    t.className = 't';
+    const d = new Date(it.absoluteStartDateTime);
+    t.textContent = d.toLocaleTimeString('zh-CN', { hour12: false }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+    const txt = document.createElement('span');
+    txt.className = 'txt';
+    txt.textContent = it.text;
+    li.append(t, txt);
+    li.onclick = () => play(it);
+    ul.appendChild(li);
+  }
+  return items;
+}
+
+async function play(item) {
+  try {
+    const ref = await (await api(`/v1/transcripts/${item.id}/playback`)).json();
+    const res = await api(`/v1/audio-sources/${ref.audioSourceId}/content`);
+    const blob = await res.blob();
+    const player = $('player');
+    player.src = URL.createObjectURL(blob);
+    player.hidden = false;
+    player.onloadedmetadata = () => {
+      player.currentTime = ref.offsetMs / 1000;
+      player.play();
+    };
+    log(`播放 ${ref.audioSourceId} @ ${ref.offsetMs}ms`);
+  } catch (e) {
+    log('播放失败：' + e.message);
+  }
+}
+
+$('refresh').onclick = () => list().catch((e) => log('刷新失败：' + e.message));
+</script>
+</body>
+</html>

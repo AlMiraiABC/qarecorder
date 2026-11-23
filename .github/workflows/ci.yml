@@ -1,0 +1,134 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    name: 静态校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装依赖（锁文件必须与 package.json 一致）
+        run: bun install --frozen-lockfile
+      - name: OpenAPI 与 SQL 校验
+        run: bun run validate
+      - name: 生成客户端类型
+        run: bun run gen:client
+      - name: 检查生成物是否与契约同步
+        run: git diff --exit-code api/generated/ || (echo "契约改了但没重新生成：bun run gen:client" && exit 1)
+      - name: 评测脚本单元测试
+        # 这两个脚本只用标准库，不需要 uv 环境；若将来引入第三方依赖，改成
+        # `uv run --frozen --directory experiments/asr-spike pytest`
+        run: python3 -m unittest discover -s experiments/asr-spike -p "test_*.py" -v
+
+  server:
+    name: 服务端
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: apps/server/uv.lock
+      - name: 安装依赖（以 uv.lock 为准）
+        run: uv sync --frozen --extra dev
+      - name: Lint
+        run: uv run ruff check .
+      - name: 类型检查
+        run: uv run mypy src
+      - name: 单元测试
+        run: uv run pytest -m "not integration"
+      - name: 集成测试（moto S3 + 嵌入式 PostgreSQL，无需 Docker）
+        run: uv run pytest -m integration
+
+  integration:
+    name: 集成冒烟
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: qarecorder
+          POSTGRES_PASSWORD: qarecorder
+          POSTGRES_DB: qarecorder
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qarecorder"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      qdrant:
+        image: qdrant/qdrant:v1.12.4
+        ports:
+          - 6333:6333
+      neo4j:
+        image: neo4j:5.26-community
+        env:
+          NEO4J_AUTH: neo4j/qarecorder123
+        ports:
+          - 7474:7474
+          - 7687:7687
+        options: >-
+          --health-cmd "wget -q --spider http://localhost:7474 || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: infra/uv.lock
+      - name: 安装依赖
+        run: bun install --frozen-lockfile
+
+      - name: 准备环境变量
+        run: cp infra/.env.example .env
+
+      - name: 应用迁移
+        run: bun run migrate
+
+      - name: 重复应用迁移（验证幂等）
+        run: bun run migrate
+
+      - name: 初始化 Qdrant
+        run: uv run --frozen --directory infra python scripts/init_qdrant.py
+
+      - name: 启动 MinIO
+        run: |
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=qarecorder \
+            -e MINIO_ROOT_PASSWORD=qarecorder123 \
+            minio/minio:latest server /data
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:9000/minio/health/live >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          echo "MinIO 未就绪" && exit 1
+
+      - name: 冒烟检查
+        run: bun run smoke
