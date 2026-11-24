@@ -3,7 +3,8 @@
 
 只用标准库，无需任何依赖即可运行。
 
-匹配策略：按时间重叠最大的一对一贪心匹配。重叠为 0 的不配对。
+匹配策略：优先按原句 id，否则按时间重叠最大的一对一贪心匹配。
+拆句标注按 sourceId 合并后比较整句文本及外部起点，不评估内部切换边界。
 漏检 = 标注有、预测没有；误检 = 预测有、标注没有。
 """
 
@@ -170,7 +171,62 @@ def percentile(values: list[float], q: float) -> float:
     return ordered[idx]
 
 
+def group_split_gold(gold: list[dict]) -> tuple[list[dict], int]:
+    """将同一原句的拆分标注按时间合并，不修改输入。"""
+    groups: dict[int, list[dict]] = {}
+    unsplit_ids = {row.get("id") for row in gold if "sourceId" not in row}
+    for row in gold:
+        if "sourceId" not in row:
+            continue
+        source_id = row["sourceId"]
+        if type(source_id) is not int:
+            raise ValueError("拆句 sourceId 必须是原转写的整数 id")
+        if source_id in unsplit_ids:
+            raise ValueError(f"拆句 sourceId={source_id} 与未分组标注冲突")
+        groups.setdefault(source_id, []).append(row)
+
+    merged: dict[int, dict] = {}
+    for source_id, rows in groups.items():
+        ids = [row.get("id") for row in rows]
+        if (
+            len(rows) < 2
+            or any(not isinstance(value, (int, str)) or isinstance(value, bool) for value in ids)
+            or len(set(ids)) != len(ids)
+            or ids.count(source_id) != 1
+        ):
+            raise ValueError(f"拆句 sourceId={source_id} 缺少片段或片段 id 无效")
+        for row in rows:
+            start = row.get("startMs")
+            end = row.get("endMs")
+            if (
+                type(start) is not int or type(end) is not int
+                or start < 0 or end <= start
+                or not isinstance(row.get("text"), str) or not row["text"].strip()
+                or not isinstance(row.get("speakerLabel"), str) or not row["speakerLabel"].strip()
+            ):
+                raise ValueError(f"拆句 sourceId={source_id} 的文字、说话人或时间无效")
+        ordered = sorted(rows, key=lambda row: (row["startMs"], row["endMs"]))
+        merged[source_id] = {
+            "id": source_id,
+            "startMs": min(row["startMs"] for row in rows),
+            "endMs": max(row["endMs"] for row in rows),
+            "text": "".join(row["text"] for row in ordered),
+        }
+
+    result: list[dict] = []
+    emitted: set[int] = set()
+    for row in gold:
+        if "sourceId" not in row:
+            result.append(row)
+        elif row["sourceId"] not in emitted:
+            result.append(merged[row["sourceId"]])
+            emitted.add(row["sourceId"])
+    return result, len(groups)
+
+
 def evaluate(gold: list[dict], pred: list[dict]) -> dict:
+    gold_segments = len(gold)
+    gold, split_groups = group_split_gold(gold)
     by_id = _ids_usable(gold, pred)
     pairs, missed_gold, spurious = (
         _match_by_id(gold, pred) if by_id else _match_by_overlap(gold, pred)
@@ -199,7 +255,9 @@ def evaluate(gold: list[dict], pred: list[dict]) -> dict:
     coverage = paired_gold_chars / total_gold_chars if total_gold_chars else 0.0
 
     return {
-        "goldSegments": len(gold),
+        "goldSegments": gold_segments,
+        "goldGroups": len(gold),
+        "splitGroups": split_groups,
         "predSegments": len(pred),
         "matchStrategy": "id" if by_id else "time",
         "matched": len(pairs),
@@ -267,7 +325,11 @@ def main() -> int:
         if args.crop_pred:
             pred = crop_pred(gold, pred)
 
-        metrics = evaluate(gold, pred)
+        try:
+            metrics = evaluate(gold, pred)
+        except ValueError as exc:
+            print(f"标注无效：{exc}", file=sys.stderr)
+            return 1
         checks = verdict(metrics, targets)
         results.append(
             {
@@ -309,6 +371,11 @@ def main() -> int:
     )
 
     for r in results:
+        if r["splitGroups"]:
+            print(
+                f"  注：{r['prediction']} 的 {r['splitGroups']} 条原句含拆句标注；"
+                "文字按时间拼接，边界仅比较原句外部起点，不评估说话人切换点"
+            )
         if r["matchStrategy"] == "id" and r["spurious"]:
             print(
                 f"  注：{r['prediction']} 按转写 id 配对，"

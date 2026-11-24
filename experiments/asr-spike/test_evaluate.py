@@ -215,6 +215,65 @@ class TestEvaluate(unittest.TestCase):
         self.assertEqual(m["coverage"], 0.0)
         self.assertEqual(m["spurious"], 0)
 
+    def test_split_reference_is_compared_once_in_time_order(self):
+        gold = [
+            {"id": 7, "sourceId": 7, "speakerLabel": "B", **seg(2000, 3000, "乙")},
+            {"id": "split-7-1", "sourceId": 7, "speakerLabel": "A", **seg(1000, 2000, "甲")},
+            {"id": 8, **seg(4000, 5000, "丙")},
+        ]
+        pred = [
+            {"id": 7, **seg(1100, 3000, "甲乙")},
+            {"id": 8, **seg(4000, 5000, "丙")},
+        ]
+        m = evaluate(gold, pred)
+        self.assertEqual(m["goldSegments"], 3)
+        self.assertEqual(m["goldGroups"], 2)
+        self.assertEqual(m["splitGroups"], 1)
+        self.assertEqual(m["matched"], 2)
+        self.assertEqual(m["missed"], 0)
+        self.assertEqual(m["spurious"], 0)
+        self.assertEqual(m["cer"], 0.0)
+        self.assertEqual(m["coverage"], 1.0)
+        self.assertEqual(m["boundaryMaxMs"], 100)
+
+    def test_split_reference_counts_missing_prediction_once(self):
+        gold = [
+            {"id": "split-7-1", "sourceId": 7, "speakerLabel": "A", **seg(1000, 2000, "甲")},
+            {"id": 7, "sourceId": 7, "speakerLabel": "B", **seg(2000, 3000, "乙")},
+        ]
+        m = evaluate(gold, [])
+        self.assertEqual(m["missed"], 1)
+        self.assertEqual(m["cer"], 1.0)
+        self.assertEqual(m["coverage"], 0.0)
+
+    def test_split_reference_uses_time_when_prediction_ids_changed(self):
+        gold = [
+            {"id": "split-7-1", "sourceId": 7, "speakerLabel": "A", **seg(1000, 2000, "甲")},
+            {"id": 7, "sourceId": 7, "speakerLabel": "B", **seg(2000, 3000, "乙")},
+        ]
+        pred = [{"id": 9, **seg(1000, 3000, "甲乙")}]
+        m = evaluate(gold, pred)
+        self.assertEqual(m["matchStrategy"], "time")
+        self.assertEqual(m["matched"], 1)
+        self.assertEqual(m["cer"], 0.0)
+
+    def test_invalid_or_incomplete_split_is_rejected(self):
+        complete = [
+            {"id": "split-7-1", "sourceId": 7, "speakerLabel": "A", **seg(1000, 2000, "甲")},
+            {"id": 7, "sourceId": 7, "speakerLabel": "B", **seg(2000, 3000, "乙")},
+        ]
+        cases = [
+            complete[:1],
+            [complete[0], {**complete[1], "text": ""}],
+            [complete[0], {**complete[1], "speakerLabel": None}],
+            [complete[0], {**complete[1], "endMs": 2000}],
+            [complete[0], {**complete[1], "id": "split-7-1"}],
+            complete + [{"id": 7, **seg(4000, 5000, "丙")}],
+        ]
+        for gold in cases:
+            with self.subTest(gold=gold), self.assertRaises(ValueError):
+                evaluate(gold, [])
+
 
 if __name__ == "__main__":
     unittest.main()

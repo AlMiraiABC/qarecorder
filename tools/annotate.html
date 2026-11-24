@@ -29,7 +29,8 @@
   .row .timing { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
   .row .timing input { width: 120px; }
   .row .play { font-size: 12px; padding: 3px 8px; margin-top: 4px; }
-  @media (max-width: 700px) {
+  .row .split { font-size: 12px; padding: 3px 8px; margin-top: 4px; white-space: nowrap; }
+  @media (max-width: 900px) {
     .row { flex-wrap: wrap; }
     .row textarea { flex-basis: 100%; }
   }
@@ -54,6 +55,8 @@
   </div>
   <div class="header-group">
     <button id="load">加载转写</button>
+    <button id="import">导入标注</button>
+    <input id="importFile" type="file" accept=".jsonl,application/x-ndjson" hidden />
     <button id="export">导出 golden.jsonl</button>
     <button id="clearSaved" title="清除此音源在当前浏览器的自动保存草稿；不删除服务端转写">清除进度</button>
   </div>
@@ -65,6 +68,8 @@
   第一列的序号与剩余数量按完整转写计算，不受抽样范围影响。
   修改起点后，第一列时间和单句播放定位会同步更新。
   双人通话请顺手在「人」格里标 A/B，这是声纹分离（M2）唯一的对照答案。
+  「加前段」保留当前行并新增空白前段；请填写两段的文字、说话人和起止时间后再导出。
+  可导入与当前音源完整匹配的标注文件，确认后替换当前浏览器草稿。
   修改会在输入停顿后自动保存到当前浏览器；跨设备或清除站点数据前请导出文件备份。
   导出前确认「文件名」与预测文件的 <code>audio</code> 字段一致，评测才能对上。
   「取」填 0 表示整段；想覆盖整段又不想全标，把「步长」调大（如 3）抽稀。
@@ -91,10 +96,22 @@ let playRequestId = 0;
 const STORE_PREFIX = 'qarecorder.annotate.';
 let saveTimer = null;
 let pendingSaveKind = null;
+let draftSaveBlocked = false;
+let loadedSourceId = null;
 
-function storeKey() { return STORE_PREFIX + ($('audioId').value || '0'); }
+function storeKey(audioId = $('audioId').value || '0') { return STORE_PREFIX + audioId; }
 
 function scheduleSave(kind = 'content') {
+  if (draftSaveBlocked) {
+    $('saveStatus').textContent = '草稿读取失败，自动保存已暂停；请勿清除本地草稿';
+    $('saveStatus').dataset.state = 'error';
+    return;
+  }
+  if (!state.allItems.length) {
+    $('saveStatus').textContent = '请先加载音源，再保存草稿';
+    $('saveStatus').dataset.state = 'error';
+    return;
+  }
   clearTimeout(saveTimer);
   if (kind === 'content' || pendingSaveKind !== 'content') {
     pendingSaveKind = kind;
@@ -128,16 +145,29 @@ function collectEdits() {
   return edits;
 }
 
+function collectSplits() {
+  return state.allItems.filter((item) => item.sourceId != null).map((item) => ({
+    id: item.id,
+    sourceId: item.sourceId,
+    text: item.text,
+    startMs: item.audioStartOffset,
+    endMs: item.audioEndOffset,
+    speakerLabel: item.speakerLabel,
+  }));
+}
+
 function saveEdits() {
   clearTimeout(saveTimer);
   saveTimer = null;
+  if (draftSaveBlocked) return false;
   const savedKind = pendingSaveKind;
   try {
-    localStorage.setItem(storeKey(), JSON.stringify({
+    localStorage.setItem(storeKey(loadedSourceId ?? ($('audioId').value || '0')), JSON.stringify({
       savedAt: Date.now(),
       lastActiveId: state.activeId,
       audioName: $('audioName').value,
       edits: collectEdits(),
+      splits: collectSplits(),
     }));
     pendingSaveKind = null;
     const savedMessage = savedKind === 'position' ? '校对位置已自动保存' : '修改已自动保存';
@@ -153,7 +183,7 @@ function saveEdits() {
 }
 
 function saveImmediately() {
-  if (saveTimer !== null) saveEdits();
+  if (pendingSaveKind !== null) saveEdits();
 }
 
 window.addEventListener('pagehide', saveImmediately);
@@ -168,14 +198,24 @@ function restoreEdits() {
     if (!raw) return { restored: 0, savedAt: null, lastActiveId: null };
     payload = JSON.parse(raw);
   } catch (e) {
-    $('saveStatus').textContent = `读取自动保存失败：${e.message}`;
-    $('saveStatus').dataset.state = 'error';
-    return { restored: 0, savedAt: null, lastActiveId: null };
+    throw new Error(`读取自动保存失败：${e.message}`);
   }
   if (!payload || typeof payload !== 'object') {
-    return { restored: 0, savedAt: null, lastActiveId: null };
+    throw new Error('自动保存草稿格式无效，请勿清除本地草稿');
   }
-  const edits = payload.edits && typeof payload.edits === 'object' ? payload.edits : {};
+  if (payload.edits !== undefined
+      && (!payload.edits || typeof payload.edits !== 'object' || Array.isArray(payload.edits))) {
+    throw new Error('标注草稿格式无效，请勿清除本地草稿');
+  }
+  const edits = payload.edits || {};
+  const originalIds = new Set(state.allItems.map((item) => String(item.id)));
+  for (const [id, edit] of Object.entries(edits)) {
+    if (!originalIds.has(id) || !edit || typeof edit.text !== 'string'
+        || !Number.isInteger(edit.startMs) || !Number.isInteger(edit.endMs)
+        || (edit.speakerLabel != null && typeof edit.speakerLabel !== 'string')) {
+      throw new Error('标注草稿无效或原句已不存在，请勿清除本地草稿');
+    }
+  }
   let restored = 0;
   for (const item of state.allItems) {
     const e = edits[item.id];
@@ -185,6 +225,41 @@ function restoreEdits() {
     item.audioEndOffset = e.endMs;
     item.speakerLabel = e.speakerLabel ?? null;
     restored += 1;
+  }
+  if (payload.splits !== undefined) {
+    if (!Array.isArray(payload.splits)) throw new Error('拆句草稿格式无效，请勿清除本地草稿');
+    const parents = new Map(state.allItems.map((item) => [item.id, item]));
+    const ids = new Set(state.allItems.map((item) => item.id));
+    const splitsBySource = new Map();
+    for (const split of payload.splits) {
+      if (!split || typeof split !== 'object') {
+        throw new Error('拆句草稿格式无效，请勿清除本地草稿');
+      }
+      const parent = parents.get(split.sourceId);
+      if (!parent || typeof split.id !== 'string'
+          || !new RegExp(`^split-${split.sourceId}-[1-9][0-9]*$`).test(split.id)
+          || ids.has(split.id)
+          || typeof split.text !== 'string' || !Number.isInteger(split.startMs)
+          || !Number.isInteger(split.endMs)
+          || (split.speakerLabel !== null && typeof split.speakerLabel !== 'string')) {
+        throw new Error('拆句草稿无效或原句已不存在，请勿清除本地草稿');
+      }
+      ids.add(split.id);
+      if (!splitsBySource.has(split.sourceId)) splitsBySource.set(split.sourceId, []);
+      splitsBySource.get(split.sourceId).push({
+        id: split.id,
+        sourceId: split.sourceId,
+        audioSourceId: parent.audioSourceId,
+        text: split.text,
+        audioStartOffset: split.startMs,
+        audioEndOffset: split.endMs,
+        speakerLabel: split.speakerLabel,
+      });
+    }
+    state.allItems = state.allItems.flatMap((item) => [
+      ...(splitsBySource.get(item.id) || []), item,
+    ]);
+    restored += payload.splits.length;
   }
   if (typeof payload.audioName === 'string') $('audioName').value = payload.audioName;
   $('saveStatus').textContent = payload.savedAt
@@ -245,7 +320,8 @@ function render() {
     return;
   }
 
-  const positions = new Map(state.allItems.map((item, index) => [item.id, index + 1]));
+  const originals = state.allItems.filter((item) => item.sourceId == null);
+  const positions = new Map(originals.map((item, index) => [item.id, index + 1]));
   for (const item of state.items) {
     const row = document.createElement('div');
     row.className = 'row';
@@ -259,9 +335,10 @@ function render() {
 
     const position = document.createElement('span');
     position.className = 'position';
-    const ordinal = positions.get(item.id);
+    const ordinal = positions.get(item.sourceId ?? item.id);
     const count = document.createElement('span');
-    count.textContent = `${ordinal} / ${state.allItems.length} · 剩 ${state.allItems.length - ordinal}`;
+    count.textContent = `${ordinal} / ${originals.length} · 剩 ${originals.length - ordinal}`;
+    if (item.sourceId != null) count.textContent += '（前段）';
 
     const ts = document.createElement('span');
     ts.className = 'ts';
@@ -326,9 +403,65 @@ function render() {
     play.textContent = '▶';
     play.onclick = () => playItem(item);
 
-    row.append(position, spk, play, ta, timing);
+    const split = document.createElement('button');
+    split.className = 'split';
+    split.textContent = '加前段';
+    split.title = '保留当前行，新增一条需要填写的前段';
+    split.onclick = (event) => {
+      event.stopPropagation();
+      addEarlierSegment(item);
+    };
+
+    row.append(position, spk, play, ta, timing, split);
+    if (item.sourceId != null) {
+      const remove = document.createElement('button');
+      remove.className = 'split';
+      remove.textContent = '删除前段';
+      remove.onclick = (event) => {
+        event.stopPropagation();
+        if (draftSaveBlocked) {
+          $('status').textContent = '加载失败，不能删除前段；请先解决草稿读取问题';
+          return;
+        }
+        if (!window.confirm('确定删除这一前段及其文字、时间和说话人标注吗？原句及其他前段会保留。')) return;
+        state.allItems.splice(state.allItems.indexOf(item), 1);
+        state.activeId = item.sourceId;
+        applySlice();
+        scheduleSave();
+        $('status').textContent = '已删除该前段，原句和其他前段未改动';
+      };
+      row.append(remove);
+    }
     box.appendChild(row);
   }
+}
+
+function addEarlierSegment(item) {
+  if (draftSaveBlocked) {
+    $('status').textContent = '加载失败，不能拆句；请先解决草稿读取问题';
+    return;
+  }
+  const sourceId = item.sourceId ?? item.id;
+  let number = 1;
+  let id = `split-${sourceId}-${number}`;
+  while (state.allItems.some((candidate) => candidate.id === id)) {
+    id = `split-${sourceId}-${++number}`;
+  }
+  const segment = {
+    id,
+    sourceId,
+    audioSourceId: item.audioSourceId,
+    text: '',
+    audioStartOffset: item.audioStartOffset,
+    audioEndOffset: item.audioStartOffset,
+    speakerLabel: null,
+  };
+  state.allItems.splice(state.allItems.indexOf(item), 0, segment);
+  state.activeId = id;
+  applySlice();
+  scheduleSave();
+  $('status').textContent = '已新增空白前段；请填写文字、说话人和起止时间';
+  document.querySelector(`.row[data-id="${id}"] textarea`)?.focus();
 }
 
 function setActive(id) {
@@ -420,6 +553,19 @@ $('player').ontimeupdate = () => {
 $('load').onclick = async () => {
   const id = Number($('audioId').value);
   if (!id) { $('status').textContent = '先填音频源 id'; return; }
+  if (!draftSaveBlocked && pendingSaveKind !== null && !saveEdits()) {
+    $('status').textContent = '当前草稿保存失败，未加载其他音源';
+    return;
+  }
+  if (draftSaveBlocked) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    pendingSaveKind = null;
+  }
+  draftSaveBlocked = true;
+  $('rows').inert = true;
+  const controls = ['load', 'import', 'export', 'clearSaved', 'audioId', 'audioName', 'sliceFrom', 'sliceTake', 'sliceStep'];
+  controls.forEach((key) => { $(key).disabled = true; });
   $('status').textContent = '加载中…';
   try {
     const items = [];
@@ -440,6 +586,8 @@ $('load').onclick = async () => {
       speakerLabel: i.speakerLabel ?? null,
     }]));
     const restored = restoreEdits();
+    loadedSourceId = id;
+    draftSaveBlocked = false;
     state.audioId = null;
     applySlice();
     if (restored.restored) {
@@ -454,7 +602,13 @@ $('load').onclick = async () => {
       }
     }
   } catch (e) {
+    draftSaveBlocked = true;
     $('status').textContent = '加载失败：' + e.message;
+    $('saveStatus').textContent = '加载失败，自动保存已暂停；请勿清除本地草稿';
+    $('saveStatus').dataset.state = 'error';
+  } finally {
+    $('rows').inert = false;
+    controls.forEach((key) => { $(key).disabled = false; });
   }
 };
 
@@ -463,28 +617,151 @@ function applySlice() {
   const take = Math.max(0, Number($('sliceTake').value) || 0);
   const step = Math.max(1, Number($('sliceStep').value) || 1);
   const start = from - 1;
-  let picked = state.allItems.slice(start);
+  const originals = state.allItems.filter((item) => item.sourceId == null);
+  let picked = originals.slice(start);
   if (step > 1) picked = picked.filter((_, i) => i % step === 0);
-  state.items = take ? picked.slice(0, take) : picked;
+  if (take) picked = picked.slice(0, take);
+  const selectedIds = new Set(picked.map((item) => item.id));
+  state.items = state.allItems.filter((item) => selectedIds.has(item.sourceId ?? item.id));
   render();
   if (!state.allItems.length) {
     $('status').textContent = '没有转写';
     return;
   }
   if (!state.items.length) {
-    $('status').textContent = `共 ${state.allItems.length} 句，按当前范围取不到句子`;
+    $('status').textContent = `共 ${originals.length} 句，按当前范围取不到句子`;
     return;
   }
   const head = fmtTime(state.items[0].audioStartOffset);
   const tail = fmtTime(state.items[state.items.length - 1].audioEndOffset);
   const covered = (state.items[state.items.length - 1].audioEndOffset - state.items[0].audioStartOffset) / 1000;
   $('status').textContent =
-    `${state.items.length} 句待校对，跨 ${head}–${tail}（约 ${(covered / 60).toFixed(1)} 分钟，共 ${state.allItems.length} 句）`;
+    `${state.items.length} 段待校对，跨 ${head}–${tail}（约 ${(covered / 60).toFixed(1)} 分钟，共 ${originals.length} 条原句）`;
 }
 
 $('sliceFrom').onchange = applySlice;
 $('sliceTake').onchange = applySlice;
 $('sliceStep').onchange = applySlice;
+
+$('import').onclick = () => {
+  if (draftSaveBlocked || !state.allItems.length
+      || state.allItems.some((item) => item.audioSourceId !== Number($('audioId').value))) {
+    $('status').textContent = '请先成功加载要导入标注的音源';
+    return;
+  }
+  $('importFile').click();
+};
+
+$('importFile').onchange = async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  const originals = state.allItems.filter((item) => item.sourceId == null);
+  const originalMap = state.original;
+  const sourceId = Number($('audioId').value);
+  try {
+    const text = await file.text();
+    if (draftSaveBlocked || state.original !== originalMap || Number($('audioId').value) !== sourceId) {
+      throw new Error('音源已变化，请重新加载后导入');
+    }
+    const lines = text.split(/\r?\n/).filter((line) => line.trim());
+    const rows = lines.map((line, index) => {
+      try {
+        return JSON.parse(line);
+      } catch (e) {
+        throw new Error(`第 ${index + 1} 行不是有效 JSON：${e.message}`);
+      }
+    });
+    const parents = new Map(originals.map((item) => [item.id, item]));
+    const groups = new Map();
+    const ids = new Set();
+    let audioName = null;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('标注行必须是 JSON 对象');
+      const parentId = row.sourceId ?? row.id;
+      const parent = parents.get(parentId);
+      if (!parent || ids.has(row.id)
+          || (row.id !== parentId && (typeof row.id !== 'string'
+            || !new RegExp(`^split-${parentId}-[1-9][0-9]*$`).test(row.id)))
+          || (row.sourceId != null && row.sourceId !== parentId)
+          || typeof row.audio !== 'string' || !row.audio.trim()
+          || typeof row.text !== 'string' || !row.text.trim()
+          || !Number.isInteger(row.startMs) || !Number.isInteger(row.endMs)
+          || row.startMs < 0 || row.endMs <= row.startMs
+          || (row.speakerLabel != null && typeof row.speakerLabel !== 'string')) {
+        throw new Error('文件含不属于此音源、重复或无效的标注行');
+      }
+      if (row.id !== parentId && row.sourceId == null) throw new Error('拆句缺少 sourceId');
+      if (audioName !== null && audioName !== row.audio) throw new Error('文件包含多个音频文件名');
+      audioName = row.audio;
+      ids.add(row.id);
+      if (!groups.has(parentId)) groups.set(parentId, []);
+      groups.get(parentId).push(row);
+    }
+    if (groups.size !== originals.length) throw new Error('文件未包含当前音源的全部原句，不能整体导入');
+    for (const [parentId, group] of groups) {
+      if (group.filter((row) => row.id === parentId).length !== 1
+          || (group.length > 1 && group.some((row) => row.sourceId !== parentId || !row.speakerLabel?.trim()))
+          || (group.length === 1 && group[0].sourceId != null)) {
+        throw new Error(`原句 ${parentId} 的拆句不完整或缺少说话人`);
+      }
+      const parentRow = group.find((row) => row.id === parentId);
+      if (group.some((row) => row.id !== parentId && row.startMs > parentRow.startMs)) {
+        throw new Error(`原句 ${parentId} 的前段起点晚于原行`);
+      }
+    }
+    const imported = originals.flatMap((parent) => {
+      const group = groups.get(parent.id);
+      const earlier = group.filter((row) => row.id !== parent.id).sort((a, b) => a.startMs - b.startMs);
+      return [...earlier, group.find((row) => row.id === parent.id)]
+        .map((row) => ({
+          ...parent,
+          id: row.id,
+          ...(row.id !== parent.id ? { sourceId: parent.id } : {}),
+          text: row.text,
+          audioStartOffset: row.startMs,
+          audioEndOffset: row.endMs,
+          speakerLabel: row.speakerLabel ?? null,
+        }));
+    });
+    const signature = (item) => JSON.stringify([
+      item.id, item.text, item.audioStartOffset, item.audioEndOffset, item.speakerLabel,
+    ]);
+    const changed = originals.filter((parent) => {
+      const current = state.allItems.filter((item) => (item.sourceId ?? item.id) === parent.id);
+      const next = imported.filter((item) => (item.sourceId ?? item.id) === parent.id);
+      return JSON.stringify(current.map(signature)) !== JSON.stringify(next.map(signature));
+    }).length;
+    const splitCount = imported.filter((item) => item.sourceId != null).length;
+    if (!window.confirm(
+      `文件包含 ${originals.length} 条原句、${splitCount} 个新增前段；${changed} 条原句与当前页面不同。\n`
+      + `文件名：${audioName}\n确认后会替换当前音源的网页草稿。请先备份需要保留的当前页面内容。`
+    )) return;
+    if (pendingSaveKind !== null && !saveEdits()) throw new Error('当前草稿保存失败，未导入文件');
+    const previousItems = state.allItems;
+    const previousName = $('audioName').value;
+    const previousActive = state.activeId;
+    const activeItem = previousItems.find((item) => item.id === previousActive);
+    state.allItems = imported;
+    $('audioName').value = audioName;
+    state.activeId = activeItem?.sourceId ?? previousActive;
+    pendingSaveKind = 'content';
+    if (!saveEdits()) {
+      state.allItems = previousItems;
+      $('audioName').value = previousName;
+      state.activeId = previousActive;
+      pendingSaveKind = null;
+      applySlice();
+      $('status').textContent = '导入未完成：保存失败，页面已恢复导入前的内容';
+      return;
+    }
+    applySlice();
+    $('status').textContent = `已导入 ${originals.length} 条原句、${splitCount} 个前段并保存草稿`;
+  } catch (e) {
+    $('status').textContent = `导入失败：${e.message}`;
+  } finally {
+    event.target.value = '';
+  }
+};
 
 $('clearSaved').onclick = () => {
   if (!window.confirm('确定清除此音源在当前浏览器的自动保存草稿吗？服务端原始转写不会删除。')) {
@@ -494,7 +771,7 @@ $('clearSaved').onclick = () => {
   saveTimer = null;
   pendingSaveKind = null;
   try {
-    localStorage.removeItem(storeKey());
+    localStorage.removeItem(storeKey(loadedSourceId ?? ($('audioId').value || '0')));
     $('saveStatus').textContent = '自动保存草稿已清除';
     $('saveStatus').dataset.state = 'saved';
     $('status').textContent = '页面当前修改仍在；重新加载会从服务端原稿开始';
@@ -507,12 +784,40 @@ $('clearSaved').onclick = () => {
 $('audioName').oninput = scheduleSave;
 
 $('export').onclick = () => {
+  if (draftSaveBlocked) {
+    $('status').textContent = '加载失败，不能导出；请先解决草稿读取问题';
+    return;
+  }
   if (!state.items.length) { $('status').textContent = '没有可导出的内容'; return; }
+  const splitSources = new Set(state.items.filter((item) => item.sourceId != null).map((item) => item.sourceId));
+  const incomplete = state.items.find((item) => {
+    if (!splitSources.has(item.sourceId ?? item.id)) return false;
+    const row = document.querySelector(`.row[data-id="${item.id}"]`);
+    const start = row.querySelector('[aria-label="开始时间（毫秒）"]').valueAsNumber;
+    const end = row.querySelector('[aria-label="结束时间（毫秒）"]').valueAsNumber;
+    return !item.text.trim() || !item.speakerLabel?.trim()
+      || !Number.isInteger(start) || !Number.isInteger(end)
+      || start < 0 || end <= start;
+  });
+  if (incomplete) {
+    $('status').textContent = '拆句尚未完成：请填写每段的文字、说话人及有效起止时间';
+    setActive(incomplete.id);
+    document.querySelector(`.row[data-id="${incomplete.id}"]`)?.scrollIntoView({ block: 'center' });
+    return;
+  }
+  for (const sourceId of splitSources) {
+    const parts = state.items.filter((item) => (item.sourceId ?? item.id) === sourceId);
+    if (parts.some((item, index) => index > 0 && item.audioStartOffset < parts[index - 1].audioStartOffset)) {
+      $('status').textContent = '拆句时间顺序无效：前段的起点不能晚于后段';
+      return;
+    }
+  }
   const name = $('audioName').value.trim() || 'recording.wav';
   const lines = state.items
     .filter((i) => i.text.trim())
     .map((i) => JSON.stringify({
       id: i.id,
+      ...(splitSources.has(i.sourceId ?? i.id) ? { sourceId: i.sourceId ?? i.id } : {}),
       audio: name,
       startMs: i.audioStartOffset,
       endMs: i.audioEndOffset,
