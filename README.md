@@ -63,13 +63,34 @@ bun run smoke
 
 ## 本地试用（无需 Docker）
 
-服务端有纯内存实现，不依赖 PostgreSQL / Qdrant / Neo4j / MinIO，ASR 用本地 faster-whisper 模型：
+有两种入口，区别只在**数据是否持久**：
+
+| 入口 | 关系库 | 对象存储 | 重启后 | 依赖 |
+| --- | --- | --- | --- | --- |
+| `dev_local.py` | 内存 | 内存 | 数据全丢，要重传重转 | 无 |
+| `dev_pg.py` | 真实 PostgreSQL 16 | 本地文件 | **数据都在** | `--extra dev`（pgserver） |
+
+### 持久模式（推荐用于持续开发）
 
 ```bash
 cd apps/server
 uv sync --extra dev
-uv run python dev_local.py                         # 监听 127.0.0.1:8000，token=dev-token
+uv run python dev_pg.py      # 首次会自动初始化 PG 并应用迁移
 ```
+
+数据落在 `apps/server/.devdata/`（PG 数据目录 + 落盘音频），删掉该目录即清空重来。
+它的额外价值是开发时就跑**生产用的 SQL**：`Pg*Repo` 平时只在集成测试里被验证，
+用内存实现写查询等于看不到 `jsonb` 比较、`FOR UPDATE SKIP LOCKED`、时区与行值翻页的真实行为。
+
+### 零依赖模式
+
+```bash
+cd apps/server
+uv run python dev_local.py   # 监听 127.0.0.1:8000，token=dev-token
+```
+
+不依赖 PostgreSQL / Qdrant / Neo4j / MinIO，ASR 仍用本地 faster-whisper 模型，
+但数据在进程退出后丢失，仅适合快速看效果。
 
 服务起来后，直接用浏览器打开下面任一页面（页面通过 CORS 直连 8000 端口）：
 
