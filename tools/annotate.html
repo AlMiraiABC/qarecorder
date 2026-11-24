@@ -13,6 +13,9 @@
   input[type=password] { width: 110px; }
   input[type=number] { width: 90px; }
   #status { opacity: .7; font-size: 12px; margin-left: auto; }
+  #saveStatus { font-size: 12px; white-space: nowrap; }
+  #saveStatus[data-state=error] { color: #d33; }
+  #saveStatus[data-state=pending] { color: #b80; }
   main { flex: 1; overflow-y: auto; padding: 8px 0 24px; }
   .row { display: flex; gap: 10px; padding: 6px 16px; align-items: flex-start; border-left: 3px solid transparent; }
   .row.active { background: rgba(90,140,255,.14); border-left-color: rgb(90,140,255); }
@@ -37,13 +40,15 @@
   <label title="不勾时点 ▶ 只播这一句，播完就停；勾上则一直播下去"><input id="loopAll" type="checkbox" /> 连续播放</label>
   <label>文件名 <input id="audioName" type="text" value="recording.wav" /></label>
   <button id="export">导出 golden.jsonl</button>
-  <button id="clearSaved" title="只清本地进度存档，不影响当前页面已改的内容">清除进度</button>
+  <button id="clearSaved" title="清除此音源在当前浏览器的自动保存草稿；不删除服务端转写">清除进度</button>
+  <span id="saveStatus" data-state="saved" aria-live="polite">自动保存就绪</span>
   <span id="status">未加载</span>
 </header>
 <div class="hint">
   把 ASR 输出当草稿：听一遍、改错字、必要时调 <code>startMs</code>/<code>endMs</code>（相对音频起点的毫秒数）。
   修改起点后，第一列时间和单句播放定位会同步更新。
   双人通话请顺手在「人」格里标 A/B，这是声纹分离（M2）唯一的对照答案。
+  修改会在输入停顿后自动保存到当前浏览器；跨设备或清除站点数据前请导出文件备份。
   导出前确认「文件名」与预测文件的 <code>audio</code> 字段一致，评测才能对上。
   「取」填 0 表示整段；想覆盖整段又不想全标，把「步长」调大（如 3）抽稀。
   跑分时加 <code>--crop-pred</code> 即可（标注带 <code>id</code> 时会按 id 精确配对）。
@@ -72,49 +77,78 @@ function storeKey() { return STORE_PREFIX + ($('audioId').value || '0'); }
 
 function scheduleSave() {
   clearTimeout(saveTimer);
+  $('saveStatus').textContent = '有修改，等待自动保存…';
+  $('saveStatus').dataset.state = 'pending';
   saveTimer = setTimeout(saveEdits, 700);
 }
 
 /** 只存改动过的句子，key 按音频源，这样换切片加载时进度不会互相覆盖。 */
+function collectEdits() {
+  const edits = {};
+  for (const item of state.allItems) {
+    const origin = state.original.get(item.id);
+    if (!origin) continue;
+    const spk = item.speakerLabel ?? null;
+    const changed = origin.text !== item.text
+      || origin.startMs !== item.audioStartOffset
+      || origin.endMs !== item.audioEndOffset
+      || origin.speakerLabel !== spk;
+    if (!changed) continue;
+    edits[item.id] = {
+      text: item.text,
+      startMs: item.audioStartOffset,
+      endMs: item.audioEndOffset,
+      speakerLabel: spk,
+    };
+  }
+  return edits;
+}
+
 function saveEdits() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
   try {
-    const edits = {};
-    for (const item of state.allItems) {
-      const origin = state.original.get(item.id);
-      if (!origin) continue;
-      const spk = item.speakerLabel ?? null;
-      const changed = origin.text !== item.text
-        || origin.startMs !== item.audioStartOffset
-        || origin.endMs !== item.audioEndOffset
-        || origin.speakerLabel !== spk;
-      if (!changed) continue;
-      edits[item.id] = {
-        text: item.text,
-        startMs: item.audioStartOffset,
-        endMs: item.audioEndOffset,
-        speakerLabel: spk,
-      };
-    }
     localStorage.setItem(storeKey(), JSON.stringify({
       savedAt: Date.now(),
       lastActiveId: state.activeId,
-      edits,
+      audioName: $('audioName').value,
+      edits: collectEdits(),
     }));
+    $('saveStatus').textContent =
+      `已自动保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
+    $('saveStatus').dataset.state = 'saved';
+    return true;
   } catch (e) {
-    /* 隐私模式下 localStorage 可能抛异常，进度保存不能影响标注 */
+    $('saveStatus').textContent = `自动保存失败：${e.message}`;
+    $('saveStatus').dataset.state = 'error';
+    return false;
   }
 }
+
+function saveImmediately() {
+  if (saveTimer !== null) saveEdits();
+}
+
+window.addEventListener('pagehide', saveImmediately);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') saveImmediately();
+});
 
 function restoreEdits() {
   let payload = null;
   try {
     const raw = localStorage.getItem(storeKey());
-    if (!raw) return { restored: 0, lastActiveId: null };
+    if (!raw) return { restored: 0, savedAt: null, lastActiveId: null };
     payload = JSON.parse(raw);
   } catch (e) {
-    return { restored: 0, lastActiveId: null };
+    $('saveStatus').textContent = `读取自动保存失败：${e.message}`;
+    $('saveStatus').dataset.state = 'error';
+    return { restored: 0, savedAt: null, lastActiveId: null };
   }
-  const edits = payload.edits || {};
+  if (!payload || typeof payload !== 'object') {
+    return { restored: 0, savedAt: null, lastActiveId: null };
+  }
+  const edits = payload.edits && typeof payload.edits === 'object' ? payload.edits : {};
   let restored = 0;
   for (const item of state.allItems) {
     const e = edits[item.id];
@@ -125,7 +159,16 @@ function restoreEdits() {
     item.speakerLabel = e.speakerLabel ?? null;
     restored += 1;
   }
-  return { restored, lastActiveId: payload.lastActiveId ?? null };
+  if (typeof payload.audioName === 'string') $('audioName').value = payload.audioName;
+  $('saveStatus').textContent = payload.savedAt
+    ? `已恢复自动保存 ${new Date(payload.savedAt).toLocaleTimeString('zh-CN', { hour12: false })}`
+    : '已恢复本地自动保存';
+  $('saveStatus').dataset.state = 'saved';
+  return {
+    restored,
+    savedAt: payload.savedAt ?? null,
+    lastActiveId: payload.lastActiveId ?? null,
+  };
 }
 
 async function api(path, opts = {}) {
@@ -168,7 +211,10 @@ function render() {
     spk.placeholder = '人';
     spk.title = '说话人标记，例如 A / B';
     spk.value = item.speakerLabel ?? '';
-    spk.oninput = () => { item.speakerLabel = spk.value.trim() || null; scheduleSave(); };
+    spk.oninput = () => {
+      item.speakerLabel = spk.value.trim() || null;
+      scheduleSave();
+    };
 
     const timing = document.createElement('span');
     timing.className = 'ts';
@@ -204,7 +250,11 @@ function render() {
 
     const ta = document.createElement('textarea');
     ta.value = item.text;
-    ta.oninput = () => { item.text = ta.value; autoGrow(ta); scheduleSave(); };
+    ta.oninput = () => {
+      item.text = ta.value;
+      autoGrow(ta);
+      scheduleSave();
+    };
     ta.onfocus = () => setActive(item.id);
     requestAnimationFrame(() => autoGrow(ta));
 
@@ -347,13 +397,23 @@ $('sliceTake').onchange = applySlice;
 $('sliceStep').onchange = applySlice;
 
 $('clearSaved').onclick = () => {
+  if (!window.confirm('确定清除此音源在当前浏览器的自动保存草稿吗？服务端原始转写不会删除。')) {
+    return;
+  }
+  clearTimeout(saveTimer);
+  saveTimer = null;
   try {
     localStorage.removeItem(storeKey());
-    $('status').textContent = '已清除本地进度存档（页面上的修改还在，重新加载会从服务端重来）';
+    $('saveStatus').textContent = '自动保存草稿已清除';
+    $('saveStatus').dataset.state = 'saved';
+    $('status').textContent = '页面当前修改仍在；重新加载会从服务端原稿开始';
   } catch (e) {
-    $('status').textContent = '清除失败：' + e.message;
+    $('saveStatus').textContent = `清除失败：${e.message}`;
+    $('saveStatus').dataset.state = 'error';
   }
 };
+
+$('audioName').oninput = scheduleSave;
 
 $('export').onclick = () => {
   if (!state.items.length) { $('status').textContent = '没有可导出的内容'; return; }
