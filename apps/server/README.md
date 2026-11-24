@@ -9,6 +9,8 @@ apps/server/
 ├── pyproject.toml          依赖、ruff、mypy、pytest 配置
 ├── dev_local.py            零外部依赖的演示入口（内存仓储 + 真模型）
 ├── collect_pred.py         把服务端转写导出成 evaluate.py 的输入
+├── evaluate_search.py      M3 检索问答集与召回跑分
+├── eval/qa.jsonl           50 条检索问答基线
 ├── src/qarecorder/
 │   ├── main.py             应用工厂与 Resources 容器
 │   ├── config.py           环境变量配置
