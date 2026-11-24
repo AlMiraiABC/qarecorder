@@ -43,3 +43,7 @@ apps/server/pred/
 
 # 代码索引缓存（codegraph），可由 bun x @colbymchenry/codegraph 重建
 .codegraph/
+
+# dev_pg.py 的本地数据（PostgreSQL 数据目录 + 落盘的音频对象）。
+# 属于本机运行态数据，删掉即清空重来，不进版本库。
+apps/server/.devdata/

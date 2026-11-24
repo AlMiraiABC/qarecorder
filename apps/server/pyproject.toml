@@ -43,6 +43,11 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# py.typed 是 PEP 561 的类型标记：没有它，别的模块 import 本包时
+# mypy 会报 import-untyped 并跳过检查（dev_pg.py 就踩到过）。
+[tool.setuptools.package-data]
+qarecorder = ["py.typed"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
