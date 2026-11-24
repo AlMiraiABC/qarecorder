@@ -20,7 +20,11 @@ from qarecorder.repositories import (
     InMemorySttTextRepo,
     drafts_to_rows,
 )
-from qarecorder.retrieval import InMemoryVectorIndex, SearchService
+from qarecorder.retrieval import (
+    InMemoryVectorIndex,
+    LexicalReranker,
+    SearchService,
+)
 from qarecorder.transcribe import SttDraft
 
 BASE = datetime(2026, 11, 23, 1, 0, tzinfo=UTC)
@@ -88,6 +92,29 @@ async def test_search_ranks_relevant_text_first(
 
     assert len(hits) == 1
     assert "预算" in hits[0].item.text
+
+
+async def test_lexical_reranker_changes_candidate_order(
+    audio_repo: InMemoryAudioSourceRepo, stt_repo: InMemorySttTextRepo
+) -> None:
+    await _seed(
+        audio_repo,
+        stt_repo,
+        texts=["采购流程需要审批", "预算审批和采购流程需要走三天"],
+    )
+    embedder = CharBigramEmbedder()
+    service = SearchService(
+        embedder=embedder,
+        index=InMemoryVectorIndex(model_id=embedder.model_id, dim=embedder.dim),
+        stt_repo=stt_repo,
+        reranker=LexicalReranker(),
+        now_fn=lambda: BASE,
+    )
+
+    hits = await service.search(user_id=1, query="预算审批采购流程", top_k=2)
+
+    assert len(hits) == 2
+    assert "预算审批" in hits[0].item.text
 
 
 async def test_results_are_score_descending(

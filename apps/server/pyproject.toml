@@ -21,6 +21,7 @@ dependencies = [
     "faster-whisper>=1.1",
     # 文本向量化（M3 检索）：onnxruntime 后端，不引入 torch
     "fastembed>=0.9",
+    "qdrant-client>=1.12",
     # Windows 没有系统时区数据库，zoneinfo 需要这份数据
     "tzdata>=2024.1",
 ]

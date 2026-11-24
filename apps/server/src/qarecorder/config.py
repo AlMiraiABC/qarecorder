@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     embedding_local_files_only: bool = False
     search_decay_alpha: float = 0.3
     search_decay_tau_days: float = 30.0
+    search_vector_store: str = "memory"
 
     # 答案生成。llm_base_url 与 llm_api_key 都填了才启用真实模型，
     # 否则用抽取式（给原话 + 引用），不会因为没配 key 就不可用

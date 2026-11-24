@@ -10,7 +10,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol, cast
+from uuid import UUID
 
 import numpy as np
 
@@ -106,3 +107,121 @@ def _normalize(vector: np.ndarray) -> np.ndarray:
     if norm == 0.0:
         return vector
     return vector / norm
+
+
+class QdrantVectorIndex:
+    """Qdrant 实现的向量索引。
+
+    点只保存 STTId 与过滤 payload，不保存正文；正文仍从 PostgreSQL 回表，
+    这样改文本和删除时不会维护两份副本。
+    """
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        model_id: str,
+        dim: int,
+        collection_name: str = "stt-text",
+        timeout: int = 5,
+    ) -> None:
+        self._url = url
+        self._model_id = model_id
+        self._dim = dim
+        self._collection_name = collection_name
+        self._timeout = timeout
+        self._client: Any
+        self._ensure_client()
+
+    @property
+    def model_id(self) -> str:
+        return self._model_id
+
+    @property
+    def dim(self) -> int:
+        return self._dim
+
+    def _ensure_client(self) -> object:
+        if hasattr(self, "_client"):
+            return self._client
+        from qdrant_client import QdrantClient
+
+        self._client = QdrantClient(url=self._url, timeout=self._timeout)
+        return self._client
+
+    def upsert(self, *, user_id: int, items: list[tuple[int, list[float]]]) -> None:
+        from qdrant_client.models import PointStruct
+
+        if not items:
+            return
+        points: list[PointStruct] = []
+        for stt_id, vector in items:
+            if len(vector) != self._dim:
+                raise ValueError(f"向量维度 {len(vector)} 与索引维度 {self._dim} 不一致")
+            points.append(
+                PointStruct(
+                    id=stt_id,
+                    vector=_normalize(np.asarray(vector, dtype=np.float32)).tolist(),
+                    payload={
+                        "User": user_id,
+                        "STTId": stt_id,
+                        "ModelId": self._model_id,
+                    },
+                )
+            )
+        self._ensure_client().upsert(  # type: ignore[attr-defined]
+            collection_name=self._collection_name,
+            points=points,
+            wait=True,
+        )
+
+    def search(self, *, user_id: int, vector: list[float], limit: int) -> list[ScoredId]:
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+        if len(vector) != self._dim:
+            raise ValueError(f"查询向量维度 {len(vector)} 与索引维度 {self._dim} 不一致")
+        response = self._ensure_client().query_points(  # type: ignore[attr-defined]
+            collection_name=self._collection_name,
+            query=_normalize(np.asarray(vector, dtype=np.float32)).tolist(),
+            query_filter=Filter(
+                must=[
+                    FieldCondition(key="User", match=MatchValue(value=user_id)),
+                    FieldCondition(key="ModelId", match=MatchValue(value=self._model_id)),
+                ]
+            ),
+            limit=limit,
+            with_payload=True,
+        )
+        return [
+            ScoredId(stt_id=int(point.payload["STTId"]), score=float(point.score))
+            for point in response.points
+            if point.payload and "STTId" in point.payload
+        ]
+
+    def delete(self, *, user_id: int, stt_ids: list[int]) -> None:
+        if not stt_ids:
+            return
+        from qdrant_client.models import PointIdsList
+
+        self._ensure_client().delete(  # type: ignore[attr-defined]
+            collection_name=self._collection_name,
+            points_selector=PointIdsList(
+                points=cast(list[int | str | UUID], stt_ids)
+            ),
+            wait=True,
+        )
+
+    def count(self, *, user_id: int) -> int:
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+        result = self._ensure_client().count(  # type: ignore[attr-defined]
+            collection_name=self._collection_name,
+            count_filter=Filter(
+                must=[
+                    FieldCondition(key="User", match=MatchValue(value=user_id)),
+                    FieldCondition(key="ModelId", match=MatchValue(value=self._model_id)),
+                ]
+            ),
+            exact=True,
+        )
+        return int(result.count)

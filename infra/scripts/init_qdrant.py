@@ -22,6 +22,7 @@ COLLECTIONS = {
             "Speaker": PayloadSchemaType.INTEGER,
             "AbsoluteStartDateTime": PayloadSchemaType.INTEGER,
             "VoicePrint": PayloadSchemaType.KEYWORD,
+            "ModelId": PayloadSchemaType.KEYWORD,
         },
     ),
     "terminology": (

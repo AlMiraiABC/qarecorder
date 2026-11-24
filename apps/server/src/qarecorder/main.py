@@ -56,7 +56,13 @@ from .repositories import (
     TerminologyRepo,
     TranscriptionJobRepo,
 )
-from .retrieval import FastEmbedEmbedder, InMemoryVectorIndex, SearchService
+from .retrieval import (
+    FastEmbedEmbedder,
+    InMemoryVectorIndex,
+    LexicalReranker,
+    QdrantVectorIndex,
+    SearchService,
+)
 from .storage import AudioStore, S3Store
 from .transcribe import Asr, FasterWhisperAsr
 from .worker import TranscriptionWorker
@@ -132,11 +138,20 @@ def _build_real_resources(settings: Settings, pool: asyncpg.Pool, s3: S3Store) -
         )
         search_service = SearchService(
             embedder=embedder,
-            index=InMemoryVectorIndex(model_id=embedder.model_id, dim=embedder.dim),
+            index=(
+                QdrantVectorIndex(
+                    url=settings.qdrant_url,
+                    model_id=embedder.model_id,
+                    dim=embedder.dim,
+                )
+                if settings.search_vector_store.lower() == "qdrant"
+                else InMemoryVectorIndex(model_id=embedder.model_id, dim=embedder.dim)
+            ),
             stt_repo=stt_repo,
             terminology=terminology_repo,
             decay_alpha=settings.search_decay_alpha,
             decay_tau_days=settings.search_decay_tau_days,
+            reranker=LexicalReranker(),
         )
 
     return Resources(

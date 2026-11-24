@@ -24,6 +24,7 @@ from qarecorder.repositories.stt_text import SttTextRepo, TranscriptItem
 from qarecorder.repositories.terminology import TerminologyRepo
 
 from .embedding import Embedder
+from .reranker import Reranker
 from .vectors import VectorIndex
 
 
@@ -45,10 +46,11 @@ class SearchService:
         terminology: TerminologyRepo | None = None,
         decay_alpha: float = 0.3,
         decay_tau_days: float = 30.0,
-        candidate_limit: int = 50,
+        candidate_limit: int = 100,
         max_index_items: int = 50_000,
         exact_bonus: float = 0.15,
         exact_only_score: float = 0.55,
+        reranker: Reranker | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self._embedder = embedder
@@ -61,6 +63,7 @@ class SearchService:
         self._max_index_items = max_index_items
         self._exact_bonus = exact_bonus
         self._exact_only_score = exact_only_score
+        self._reranker = reranker
         self._now = now_fn or (lambda: datetime.now(UTC))
         self._indexed: set[int] = set()
 
@@ -167,6 +170,24 @@ class SearchService:
             )
 
         scored.sort(key=lambda hit: hit.score, reverse=True)
+        scored = scored[: max(self._candidate_limit, top_k)]
+
+        if self._reranker is not None and scored:
+            rerank_scores = self._reranker.rerank(
+                query=query,
+                texts=[hit.item.text for hit in scored],
+            )
+            if len(rerank_scores) != len(scored):
+                raise ValueError("reranker 返回分数数量与候选片段数量不一致")
+            scored = [
+                SearchHit(
+                    item=hit.item,
+                    score=hit.score * 0.7 + rerank_score * 0.3,
+                    source=hit.source,
+                )
+                for hit, rerank_score in zip(scored, rerank_scores, strict=True)
+            ]
+            scored.sort(key=lambda hit: hit.score, reverse=True)
         # 按相关度降序返回：检索接口的第一职责是「最相关的排最前」。
         # 设计文档里「按时间升序」是给 LLM 组上下文的顺序，那是生成层的事，
         # 直接套到检索响应上会让用户看到的第一条与问题无关。
