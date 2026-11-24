@@ -72,12 +72,18 @@ const state = {
 let programmaticSeek = false;
 const STORE_PREFIX = 'qarecorder.annotate.';
 let saveTimer = null;
+let pendingSaveKind = null;
 
 function storeKey() { return STORE_PREFIX + ($('audioId').value || '0'); }
 
-function scheduleSave() {
+function scheduleSave(kind = 'content') {
   clearTimeout(saveTimer);
-  $('saveStatus').textContent = '有修改，等待自动保存…';
+  if (kind === 'content' || pendingSaveKind !== 'content') {
+    pendingSaveKind = kind;
+  }
+  $('saveStatus').textContent = pendingSaveKind === 'position'
+    ? '当前句/播放位置变化，等待自动保存…'
+    : '标注或文件名已修改，等待自动保存…';
   $('saveStatus').dataset.state = 'pending';
   saveTimer = setTimeout(saveEdits, 700);
 }
@@ -107,6 +113,7 @@ function collectEdits() {
 function saveEdits() {
   clearTimeout(saveTimer);
   saveTimer = null;
+  const savedKind = pendingSaveKind;
   try {
     localStorage.setItem(storeKey(), JSON.stringify({
       savedAt: Date.now(),
@@ -114,8 +121,10 @@ function saveEdits() {
       audioName: $('audioName').value,
       edits: collectEdits(),
     }));
+    pendingSaveKind = null;
+    const savedMessage = savedKind === 'position' ? '校对位置已自动保存' : '修改已自动保存';
     $('saveStatus').textContent =
-      `已自动保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
+      `${savedMessage} ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
     $('saveStatus').dataset.state = 'saved';
     return true;
   } catch (e) {
@@ -273,7 +282,7 @@ function setActive(id) {
   document.querySelectorAll('.row.active').forEach((el) => el.classList.remove('active'));
   const row = document.querySelector(`.row[data-id="${id}"]`);
   if (row) row.classList.add('active');
-  scheduleSave();
+  scheduleSave('position');
 }
 
 async function playItem(item) {
@@ -402,6 +411,7 @@ $('clearSaved').onclick = () => {
   }
   clearTimeout(saveTimer);
   saveTimer = null;
+  pendingSaveKind = null;
   try {
     localStorage.removeItem(storeKey());
     $('saveStatus').textContent = '自动保存草稿已清除';
