@@ -220,8 +220,7 @@ async function playItem(item) {
     programmaticSeek = true;
     player.currentTime = ref.offsetMs / 1000;
     state.playingStartMs = ref.offsetMs;
-    // 留 300ms 尾巴，免得句末的字被切掉
-    state.stopAtMs = $('loopAll').checked ? null : item.audioEndOffset + 300;
+    state.stopAtMs = $('loopAll').checked ? null : item.audioEndOffset;
     await player.play();
     setActive(item.id);
   } catch (e) {
