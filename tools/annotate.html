@@ -70,6 +70,7 @@ const state = {
   playingStartMs: null,
 };
 let programmaticSeek = false;
+let playRequestId = 0;
 const STORE_PREFIX = 'qarecorder.annotate.';
 let saveTimer = null;
 let pendingSaveKind = null;
@@ -186,6 +187,29 @@ async function api(path, opts = {}) {
   return res;
 }
 
+function setPlayerSource(player, source) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      player.removeEventListener('loadedmetadata', onLoadedMetadata);
+      player.removeEventListener('error', onError);
+    };
+    const onLoadedMetadata = () => {
+      if (player.readyState < 1) return;
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new Error(player.error?.message || '无法加载音频'));
+    };
+    player.addEventListener('loadedmetadata', onLoadedMetadata);
+    player.addEventListener('error', onError);
+    player.src = source;
+    player.load();
+    if (player.readyState >= 1) onLoadedMetadata();
+  });
+}
+
 function fmtTime(ms) {
   const s = Math.floor(ms / 1000);
   return `${String(Math.floor(s / 60)).padStart(2,'0')}:${String(s % 60).padStart(2,'0')}.${String(ms % 1000).padStart(3,'0')}`;
@@ -286,22 +310,44 @@ function setActive(id) {
 }
 
 async function playItem(item) {
+  const requestId = ++playRequestId;
+  let source = null;
+  setActive(item.id);
   try {
     const player = $('player');
-    if (state.audioId !== item.audioSourceId) {
+    if (state.audioId !== item.audioSourceId || player.readyState < 1) {
+      state.audioId = null;
+      state.stopAtMs = null;
+      player.pause();
+      $('status').textContent = '正在加载音频…';
       const res = await api(`/v1/audio-sources/${item.audioSourceId}/content`);
-      player.src = URL.createObjectURL(await res.blob());
+      source = URL.createObjectURL(await res.blob());
+      if (requestId !== playRequestId) {
+        URL.revokeObjectURL(source);
+        return;
+      }
+      await setPlayerSource(player, source);
+      if (requestId !== playRequestId) {
+        URL.revokeObjectURL(source);
+        return;
+      }
       state.audioId = item.audioSourceId;
-      await new Promise((resolve) => { player.onloadedmetadata = resolve; });
     }
+    if (requestId !== playRequestId) return;
     programmaticSeek = true;
     player.currentTime = item.audioStartOffset / 1000;
     state.playingStartMs = item.audioStartOffset;
     state.stopAtMs = $('loopAll').checked ? null : item.audioEndOffset;
     await player.play();
-    setActive(item.id);
+    if (requestId !== playRequestId) return;
+    $('status').textContent = $('loopAll').checked ? '连续播放已开始' : '单句播放已开始';
   } catch (e) {
-    $('status').textContent = '播放失败：' + e.message;
+    if (requestId !== playRequestId) return;
+    if (source && state.audioId !== item.audioSourceId) URL.revokeObjectURL(source);
+    state.stopAtMs = null;
+    $('status').textContent = e.name === 'NotAllowedError'
+      ? '浏览器阻止了自动播放；音频已准备好，请再次点击当前句的 ▶ 播放'
+      : '播放失败：' + e.message;
   }
 }
 
@@ -325,8 +371,13 @@ $('player').ontimeupdate = () => {
   if (state.stopAtMs !== null && ms >= state.stopAtMs) {
     player.pause();
     state.stopAtMs = null;
+    $('status').textContent = '单句播放已结束';
+    return;
   }
-  if (!state.items.length) return;
+  if (!$('loopAll').checked || !state.items.length) return;
+
+  const activeItem = state.items.find((item) => item.id === state.activeId);
+  if (activeItem && activeItem.audioStartOffset <= ms && ms < activeItem.audioEndOffset) return;
 
   let current = null;
   for (const item of state.items) {
