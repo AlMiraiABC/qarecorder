@@ -41,7 +41,8 @@
   <span id="status">未加载</span>
 </header>
 <div class="hint">
-  把 ASR 输出当草稿：听一遍、改错字、必要时调 <code>startMs</code>/<code>endMs</code>（可直接改数字）。
+  把 ASR 输出当草稿：听一遍、改错字、必要时调 <code>startMs</code>/<code>endMs</code>（相对音频起点的毫秒数）。
+  修改起点后，第一列时间和单句播放定位会同步更新。
   双人通话请顺手在「人」格里标 A/B，这是声纹分离（M2）唯一的对照答案。
   导出前确认「文件名」与预测文件的 <code>audio</code> 字段一致，评测才能对上。
   「取」填 0 表示整段；想覆盖整段又不想全标，把「步长」调大（如 3）抽稀。
@@ -175,12 +176,30 @@ function render() {
     startIn.type = 'number';
     startIn.value = item.audioStartOffset;
     startIn.style.width = '72px';
-    startIn.onchange = () => { item.audioStartOffset = Number(startIn.value) || 0; scheduleSave(); };
+    startIn.min = '0';
+    startIn.step = '1';
+    const updateStart = () => {
+      const value = startIn.valueAsNumber;
+      if (!Number.isFinite(value) || value < 0) return;
+      item.audioStartOffset = Math.round(value);
+      ts.textContent = fmtTime(item.audioStartOffset);
+      scheduleSave();
+    };
+    startIn.oninput = updateStart;
+    startIn.onchange = updateStart;
     const endIn = document.createElement('input');
     endIn.type = 'number';
     endIn.value = item.audioEndOffset;
     endIn.style.width = '72px';
-    endIn.onchange = () => { item.audioEndOffset = Number(endIn.value) || 0; scheduleSave(); };
+    endIn.min = '0';
+    endIn.step = '1';
+    endIn.oninput = () => {
+      const value = endIn.valueAsNumber;
+      if (!Number.isFinite(value) || value < 0) return;
+      item.audioEndOffset = Math.round(value);
+      scheduleSave();
+    };
+    endIn.onchange = endIn.oninput;
     timing.append(startIn, document.createTextNode(' → '), endIn);
 
     const ta = document.createElement('textarea');
@@ -209,17 +228,16 @@ function setActive(id) {
 
 async function playItem(item) {
   try {
-    const ref = await (await api(`/v1/transcripts/${item.id}/playback`)).json();
     const player = $('player');
-    if (state.audioId !== ref.audioSourceId) {
-      const res = await api(`/v1/audio-sources/${ref.audioSourceId}/content`);
+    if (state.audioId !== item.audioSourceId) {
+      const res = await api(`/v1/audio-sources/${item.audioSourceId}/content`);
       player.src = URL.createObjectURL(await res.blob());
-      state.audioId = ref.audioSourceId;
+      state.audioId = item.audioSourceId;
       await new Promise((resolve) => { player.onloadedmetadata = resolve; });
     }
     programmaticSeek = true;
-    player.currentTime = ref.offsetMs / 1000;
-    state.playingStartMs = ref.offsetMs;
+    player.currentTime = item.audioStartOffset / 1000;
+    state.playingStartMs = item.audioStartOffset;
     state.stopAtMs = $('loopAll').checked ? null : item.audioEndOffset;
     await player.play();
     setActive(item.id);
