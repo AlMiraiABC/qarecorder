@@ -87,10 +87,16 @@ def transcript_from_segments(
         text = segment.get("text")
         if (
             type(start) is not int or type(end) is not int
-            or start < 0 or end <= start or not isinstance(text, str)
+            or start < 0 or end < start or not isinstance(text, str)
         ):
             raise ValueError("预测片段缺少有效的 startMs、endMs 或 text")
-        if window is None or overlap_ms(window, segment) > 0:
+        if window is None:
+            in_window = True
+        elif start == end:
+            in_window = window["startMs"] <= start < window["endMs"]
+        else:
+            in_window = overlap_ms(window, segment) > 0
+        if in_window:
             selected.append((start, end, text))
 
     if not selected:

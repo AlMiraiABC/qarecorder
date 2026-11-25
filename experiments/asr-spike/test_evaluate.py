@@ -186,6 +186,13 @@ class TestTranscriptOnly(unittest.TestCase):
         self.assertEqual(transcript_from_segments(predictions), "甲乙丙")
         self.assertEqual(transcript_from_segments(predictions, (0, 2000)), "甲乙")
 
+    def test_zero_duration_segment_is_included_at_its_time_point(self):
+        prediction = [{"startMs": 12200, "endMs": 12200, "text": "乙"}]
+        self.assertEqual(transcript_from_segments(prediction, (10000, 15000)), "乙")
+        self.assertEqual(transcript_from_segments(prediction, (12200, 12201)), "乙")
+        with self.assertRaises(ValueError):
+            transcript_from_segments(prediction, (12199, 12200))
+
     def test_invalid_prediction_timing_is_rejected(self):
         with self.assertRaises(ValueError):
             transcript_from_segments([{"startMs": 1000, "endMs": 900, "text": "错"}])
