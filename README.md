@@ -103,6 +103,7 @@ uv run python dev_local.py   # 监听 127.0.0.1:8000，token=dev-token
 | [tools/speakers.html](tools/speakers.html) | 说话人：建档、改名转正、合并（不可撤销，有确认弹窗）、看声纹样本 |
 | [tools/chat.html](tools/chat.html) | 问答：流式答案、点引用直接播放、写操作确认 |
 | [tools/annotate.html](tools/annotate.html) | 逐句校对并导出 `golden.jsonl`（含说话人标记），供 [experiments/asr-spike](experiments/asr-spike/) 评测 |
+| [tools/blind-annotate.html](tools/blind-annotate.html) | 本地盲标音频，不显示 ASR 转写，标记句子时间并导出独立 `golden.jsonl` |
 
 内存实现的数据在进程退出后丢失，仅供本地调试与演示。
 

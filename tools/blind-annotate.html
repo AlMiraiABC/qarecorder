@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>QARecorder 本地盲标</title>
+<style>
+  :root { color-scheme: light dark; --line: rgba(128,128,128,.3); --accent: #528bff; }
+  * { box-sizing: border-box; }
+  body { max-width: 1100px; margin: 0 auto; padding: 20px; font: 15px/1.55 system-ui, "Segoe UI", sans-serif; }
+  h1 { margin: 0; font-size: 22px; }
+  h2 { margin: 22px 0 8px; font-size: 17px; }
+  button, input, select, textarea { font: inherit; }
+  button { padding: 7px 12px; cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .5; }
+  header, section { border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  header { display: grid; gap: 10px; }
+  .muted, #status { color: GrayText; }
+  .controls, .markers, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  audio { width: 100%; margin-top: 8px; }
+  .clock { font: 600 20px/1.3 ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .marker { min-width: 155px; }
+  label { display: grid; gap: 4px; }
+  select, textarea { padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: Canvas; color: CanvasText; }
+  textarea { width: 100%; min-height: 80px; resize: vertical; }
+  .fields { display: grid; grid-template-columns: minmax(150px, 220px) 1fr; gap: 12px; margin-top: 12px; }
+  .primary { background: var(--accent); color: white; border: 0; border-radius: 6px; }
+  .danger { color: #b42318; }
+  #status { min-height: 1.5em; }
+  #status[data-state="error"] { color: #d33; }
+  #status[data-state="saved"] { color: #17803d; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { white-space: nowrap; }
+  td.time { white-space: nowrap; font: 13px ui-monospace, Consolas, monospace; }
+  td.text { min-width: 240px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  @media (max-width: 650px) {
+    body { padding: 10px; }
+    .fields { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>本地音频盲标</h1>
+  <div>选择音频后，边听边标记每句话的起止时间、原话和说话人。页面不加载或显示 ASR 转写，也不会上传音频。</div>
+  <label>选择本地音频文件
+    <input id="audioFile" type="file" accept="audio/*" />
+  </label>
+  <div id="fileInfo" class="muted">尚未选择音频。建议标注前 60 分钟。</div>
+  <audio id="player" controls preload="metadata"></audio>
+</header>
+
+<section>
+  <div class="controls">
+    <span>当前播放位置</span>
+    <span id="clock" class="clock">00:00:00.000</span>
+    <button id="markStart" disabled>标记这句话的开始</button>
+    <button id="markEnd" disabled>标记这句话的结束</button>
+  </div>
+  <div class="markers muted">
+    <span class="marker">开始：<strong id="startMark">未标记</strong></span>
+    <span class="marker">结束：<strong id="endMark">未标记</strong></span>
+    <button id="clearMarks" disabled>清除本句时间</button>
+  </div>
+  <div class="fields">
+    <label>说话人
+      <select id="speaker">
+        <option value="spk0">spk0（第一位说话人）</option>
+        <option value="spk1">spk1（第二位说话人）</option>
+      </select>
+    </label>
+    <label>听到的原话
+      <textarea id="text" placeholder="按原话填写；听不清时不要猜，先复听"></textarea>
+    </label>
+  </div>
+  <div class="actions">
+    <button id="saveSegment" class="primary" disabled>保存这一句</button>
+    <span class="muted">只标前 60 分钟；建议在完整句子结束后停止，别把句子从中间截断。</span>
+  </div>
+  <p id="status" role="status" aria-live="polite">选择音频后即可开始。</p>
+</section>
+
+<section>
+  <div class="actions">
+    <h2 style="margin:0 auto 0 0">已标句子 <span id="rowCount">0</span></h2>
+    <button id="export" disabled>下载 golden-independent.jsonl</button>
+    <button id="clearAll" class="danger" disabled>清空本地标注</button>
+  </div>
+  <p class="muted">浏览器支持时会自动保存草稿。请定期下载 JSONL 备份；每行一条记录，不含 ASR 的句子 ID。</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>时间</th><th>说话人</th><th>原话</th><th>操作</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</section>
+
+<script>
+const MAX_ANNOTATION_MS = 60 * 60 * 1000;
+const $ = (id) => document.getElementById(id);
+const state = {
+  file: null,
+  objectUrl: null,
+  storageKey: null,
+  metadataLoaded: false,
+  startMs: null,
+  endMs: null,
+  rows: [],
+  draftError: false,
+  storageUnavailable: false,
+};
+
+function formatTime(ms) {
+  const value = Math.max(0, Math.round(ms));
+  const hours = Math.floor(value / 3600000);
+  const minutes = Math.floor((value % 3600000) / 60000);
+  const seconds = Math.floor((value % 60000) / 1000);
+  const millis = value % 1000;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(millis).padStart(3, '0')}`;
+}
+
+function setStatus(message, stateName = 'info') {
+  $('status').textContent = message;
+  $('status').dataset.state = stateName;
+}
+
+function updateMarkers() {
+  $('startMark').textContent = state.startMs === null ? '未标记' : formatTime(state.startMs);
+  $('endMark').textContent = state.endMs === null ? '未标记' : formatTime(state.endMs);
+  $('markStart').disabled = !state.file || !state.metadataLoaded;
+  $('markEnd').disabled = !state.file || !state.metadataLoaded || state.startMs === null;
+  $('clearMarks').disabled = state.startMs === null && state.endMs === null;
+  $('saveSegment').disabled = !state.file || !state.metadataLoaded || state.startMs === null || state.endMs === null;
+}
+
+function validateDraft(rows, fileName) {
+  if (!Array.isArray(rows)) throw new Error('草稿不是有效的标注列表。');
+  for (const row of rows) {
+    if (!row || row.audio !== fileName
+        || !Number.isInteger(row.startMs) || !Number.isInteger(row.endMs)
+        || row.startMs < 0 || row.endMs <= row.startMs
+        || row.endMs > MAX_ANNOTATION_MS
+        || typeof row.text !== 'string' || !row.text.trim()
+        || !['spk0', 'spk1'].includes(row.speakerLabel)) {
+      throw new Error('草稿内容无效或与当前音频不匹配。为避免覆盖，已暂停自动保存。');
+    }
+  }
+}
+
+function persistDraft() {
+  if (!state.storageKey || state.draftError) return;
+  if (state.storageUnavailable) {
+    setStatus('浏览器无法自动保存；请定期下载 JSONL 备份，避免关闭页面后丢失。', 'error');
+    return;
+  }
+  try {
+    localStorage.setItem(state.storageKey, JSON.stringify(state.rows));
+    setStatus(`已在本机浏览器保存 ${state.rows.length} 句。`, 'saved');
+  } catch (error) {
+    state.storageUnavailable = true;
+    setStatus(`自动保存不可用：${error.message}。请定期下载 JSONL 备份。`, 'error');
+  }
+}
+
+function renderRows() {
+  const body = $('rows');
+  body.replaceChildren();
+  for (const [index, item] of state.rows.entries()) {
+    const row = document.createElement('tr');
+    const time = document.createElement('td');
+    time.className = 'time';
+    time.textContent = `${formatTime(item.startMs)} → ${formatTime(item.endMs)}`;
+    const speaker = document.createElement('td');
+    speaker.textContent = item.speakerLabel;
+    const text = document.createElement('td');
+    text.className = 'text';
+    text.textContent = item.text;
+    const action = document.createElement('td');
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '删除';
+    remove.addEventListener('click', () => {
+      state.rows.splice(index, 1);
+      renderRows();
+      persistDraft();
+    });
+    action.append(remove);
+    row.append(time, speaker, text, action);
+    body.append(row);
+  }
+  $('rowCount').textContent = String(state.rows.length);
+  $('export').disabled = !state.rows.length || !state.file;
+  $('clearAll').disabled = !state.rows.length;
+}
+
+function currentPositionMs() {
+  const seconds = $('player').currentTime;
+  if (!Number.isFinite(seconds) || seconds < 0) throw new Error('无法读取当前播放位置。');
+  const ms = Math.round(seconds * 1000);
+  if (ms > MAX_ANNOTATION_MS) throw new Error('本次只标注音频前 60 分钟。');
+  return ms;
+}
+
+$('audioFile').addEventListener('change', () => {
+  const file = $('audioFile').files[0];
+  if (!file) return;
+  if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
+  state.file = file;
+  state.metadataLoaded = false;
+  state.objectUrl = URL.createObjectURL(file);
+  $('player').src = state.objectUrl;
+  state.startMs = null;
+  state.endMs = null;
+  state.rows = [];
+  state.draftError = false;
+  state.storageUnavailable = false;
+  state.storageKey = `qarecorder.blind-annotate.${file.name}.${file.size}.${file.lastModified}`;
+  $('fileInfo').textContent = `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB · 正在读取音频信息…`;
+  let raw = null;
+  try {
+    raw = localStorage.getItem(state.storageKey);
+  } catch (error) {
+    state.storageUnavailable = true;
+    setStatus(`浏览器无法自动保存草稿：${error.message}。请定期下载 JSONL 备份。`, 'error');
+  }
+  if (!state.storageUnavailable && raw !== null) {
+    try {
+      state.rows = JSON.parse(raw);
+      validateDraft(state.rows, file.name);
+      setStatus(`已恢复本机保存的 ${state.rows.length} 句草稿。`, 'saved');
+    } catch (error) {
+      state.rows = [];
+      state.draftError = true;
+      setStatus(`读取草稿失败：${error.message} 原草稿未覆盖，请先检查浏览器数据。`, 'error');
+    }
+  } else if (!state.storageUnavailable) {
+    setStatus('音频已加载。播放到一句话开始时标记起点。');
+  }
+  if (state.draftError) {
+    setStatus('草稿无效或与音频不匹配；为避免覆盖，已暂停保存。请检查浏览器数据。', 'error');
+  }
+  renderRows();
+  updateMarkers();
+});
+
+$('player').addEventListener('loadedmetadata', () => {
+  state.metadataLoaded = true;
+  $('fileInfo').textContent =
+    `${state.file.name} · ${(state.file.size / 1024 / 1024).toFixed(1)} MB · 时长 ${formatTime($('player').duration * 1000)} · 标注范围：前 60 分钟`;
+  updateMarkers();
+});
+
+$('player').addEventListener('error', () => {
+  state.metadataLoaded = false;
+  updateMarkers();
+  setStatus(`音频无法播放：${$('player').error?.message || '浏览器不支持此文件格式'}`, 'error');
+});
+
+$('player').addEventListener('timeupdate', () => {
+  $('clock').textContent = formatTime($('player').currentTime * 1000);
+});
+
+$('markStart').addEventListener('click', () => {
+  try {
+    state.startMs = currentPositionMs();
+    state.endMs = null;
+    updateMarkers();
+    setStatus(`已记录起点 ${formatTime(state.startMs)}。播放到这句话结束时再标记终点。`);
+  } catch (error) {
+    setStatus(error.message, 'error');
+  }
+});
+
+$('markEnd').addEventListener('click', () => {
+  try {
+    const endMs = currentPositionMs();
+    if (state.startMs === null || endMs <= state.startMs) {
+      throw new Error('结束时间必须晚于开始时间。');
+    }
+    state.endMs = endMs;
+    updateMarkers();
+    setStatus(`已记录终点 ${formatTime(endMs)}。填写原话后保存这一句。`);
+  } catch (error) {
+    setStatus(error.message, 'error');
+  }
+});
+
+$('clearMarks').addEventListener('click', () => {
+  state.startMs = null;
+  state.endMs = null;
+  updateMarkers();
+  setStatus('本句起止时间已清除。');
+});
+
+$('saveSegment').addEventListener('click', () => {
+  if (state.draftError) {
+    setStatus('草稿读取失败时不能继续保存，避免覆盖旧数据。请先处理草稿或清除该音频的本地草稿。', 'error');
+    return;
+  }
+  const text = $('text').value.trim();
+  if (!text) {
+    setStatus('请先填写实际听到的原话。', 'error');
+    $('text').focus();
+    return;
+  }
+  if (state.startMs === null || state.endMs === null || state.endMs <= state.startMs) {
+    setStatus('请先正确标记这句话的开始和结束时间。', 'error');
+    return;
+  }
+  state.rows.push({
+    audio: state.file.name,
+    startMs: state.startMs,
+    endMs: state.endMs,
+    text,
+    speakerLabel: $('speaker').value,
+  });
+  state.rows.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+  state.startMs = null;
+  state.endMs = null;
+  $('text').value = '';
+  renderRows();
+  updateMarkers();
+  persistDraft();
+});
+
+$('export').addEventListener('click', () => {
+  if (!state.file || !state.rows.length) return;
+  const lines = [...state.rows]
+    .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
+    .map((row) => JSON.stringify(row));
+  const blob = new Blob([`${lines.join('\n')}\n`], { type: 'application/x-ndjson;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'golden-independent.jsonl';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setStatus('已下载 golden-independent.jsonl；请将它保存到评测文件夹。', 'saved');
+});
+
+$('clearAll').addEventListener('click', () => {
+  if (!window.confirm('确定清空这份音频的所有本机标注吗？请先下载备份。')) return;
+  if (!state.storageUnavailable) {
+    try {
+      if (state.storageKey) localStorage.removeItem(state.storageKey);
+    } catch (error) {
+      setStatus(`清除本机草稿失败：${error.message}`, 'error');
+      return;
+    }
+  }
+  state.rows = [];
+  state.draftError = false;
+  state.storageUnavailable = false;
+  renderRows();
+  setStatus('本机标注已清空。');
+});
+
+updateMarkers();
+renderRows();
+</script>
+</body>
+</html>
