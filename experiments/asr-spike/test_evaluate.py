@@ -10,10 +10,12 @@ import unittest
 from evaluate import (
     edit_distance,
     evaluate,
+    evaluate_transcript_text,
     match_segments,
     normalize,
     overlap_ms,
     percentile,
+    transcript_from_segments,
 )
 
 
@@ -30,6 +32,9 @@ class TestNormalize(unittest.TestCase):
 
     def test_keeps_digits(self):
         self.assertEqual(normalize("预算 30 万"), "预算30万")
+
+    def test_strips_line_breaks(self):
+        self.assertEqual(normalize("我们明天\n再确认"), "我们明天再确认")
 
 
 class TestEditDistance(unittest.TestCase):
@@ -159,6 +164,31 @@ class TestPercentile(unittest.TestCase):
 
     def test_empty_is_nan(self):
         self.assertNotEqual(percentile([], 0.9), percentile([], 0.9))  # NaN != NaN
+
+
+class TestTranscriptOnly(unittest.TestCase):
+    def test_text_cer_ignores_line_breaks_and_punctuation(self):
+        metrics = evaluate_transcript_text("我们明天\n再确认。", "我们明天再确认")
+        self.assertEqual(metrics["cer"], 0.0)
+        self.assertEqual(metrics["referenceChars"], 7)
+
+    def test_text_cer_counts_insertions_and_deletions(self):
+        metrics = evaluate_transcript_text("我们明天确认", "我们明天再确认")
+        self.assertEqual(metrics["editErrors"], 1)
+        self.assertAlmostEqual(metrics["cer"], 1 / 6)
+
+    def test_empty_reference_is_rejected(self):
+        with self.assertRaises(ValueError):
+            evaluate_transcript_text("，\n", "有预测")
+
+    def test_prediction_segments_are_joined_in_time_order(self):
+        predictions = [seg(1000, 2000, "乙"), seg(0, 1000, "甲"), seg(2000, 3000, "丙")]
+        self.assertEqual(transcript_from_segments(predictions), "甲乙丙")
+        self.assertEqual(transcript_from_segments(predictions, (0, 2000)), "甲乙")
+
+    def test_invalid_prediction_timing_is_rejected(self):
+        with self.assertRaises(ValueError):
+            transcript_from_segments([{"startMs": 1000, "endMs": 900, "text": "错"}])
 
 
 class TestEvaluate(unittest.TestCase):

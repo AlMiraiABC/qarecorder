@@ -190,6 +190,20 @@ uv run python evaluate.py --golden golden.jsonl --pred ../../apps/server/pred/1.
 `--map` 把 audioSourceId 映射到标注里的文件名；不给的话用 `{id}.wav` 兜底，
 与标注对不上时会被跳过并提示。
 
+### 盲听纯文本 CER（不标时间）
+
+如果要避免参考文本受 ASR 结果影响，可先只听音频，把实际听到的内容按顺序写入 UTF-8 纯文本文件；不要先查看预测，也不需要填写说话人或时间戳。预测 JSON 中的片段会按时间排序后拼接，和参考文本计算 CER：
+
+```bash
+# 从 experiments/asr-spike 目录运行；参考文件只写对应时间范围内的完整句子
+uv run python evaluate.py --reference-text "C:\Users\HaoZh\QARecorder-eval-new\reference.txt" \
+  --pred "C:\Users\HaoZh\QARecorder-eval-new\pred\1.json" --text-range-ms 0 300000
+```
+
+`--text-range-ms` 的范围为音频起点后的毫秒数；示例比较前 5 分钟。参考文本应包含范围内完整句子，预测则按与该时间窗重叠的整句纳入。纯文本模式只报告 CER，**不评估边界误差或覆盖率，不能据此判定 M1 全部验收通过**。单人盲听可避免参考文本来自 ASR，但不等同于多标注者复核。
+
+若对话存在大量重叠发言，整段文本的先后顺序可能有歧义；应把结果视为文本质量估计，而不是完整的多人语音评测。
+
 ## 指标怎么读
 
 | 指标 | 含义 | 目标 |

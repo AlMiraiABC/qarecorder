@@ -31,7 +31,7 @@ def normalize(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     kept = []
     for ch in text:
-        if unicodedata.category(ch)[0] in IGNORABLE_CATEGORIES:
+        if ch.isspace() or unicodedata.category(ch)[0] in IGNORABLE_CATEGORIES:
             continue
         kept.append(ch.lower())
     return "".join(kept)
@@ -54,6 +54,49 @@ def edit_distance(a: str, b: str) -> int:
             cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
         prev = cur
     return prev[-1]
+
+
+def evaluate_transcript_text(reference: str, hypothesis: str) -> dict[str, int | float]:
+    """Compare complete transcript text without requiring sentence timestamps."""
+    normalized_reference = normalize(reference)
+    normalized_hypothesis = normalize(hypothesis)
+    if not normalized_reference:
+        raise ValueError("参考文本归一化后为空")
+    errors = edit_distance(normalized_reference, normalized_hypothesis)
+    return {
+        "referenceChars": len(normalized_reference),
+        "hypothesisChars": len(normalized_hypothesis),
+        "editErrors": errors,
+        "cer": errors / len(normalized_reference),
+    }
+
+
+def transcript_from_segments(
+    segments: list[dict], text_range_ms: tuple[int, int] | None = None
+) -> str:
+    """Join prediction segments in time order, optionally selecting a time window."""
+    selected = []
+    window = (
+        {"startMs": text_range_ms[0], "endMs": text_range_ms[1]}
+        if text_range_ms is not None
+        else None
+    )
+    for segment in segments:
+        start = segment.get("startMs")
+        end = segment.get("endMs")
+        text = segment.get("text")
+        if (
+            type(start) is not int or type(end) is not int
+            or start < 0 or end <= start or not isinstance(text, str)
+        ):
+            raise ValueError("预测片段缺少有效的 startMs、endMs 或 text")
+        if window is None or overlap_ms(window, segment) > 0:
+            selected.append((start, end, text))
+
+    if not selected:
+        raise ValueError("所选时间范围内没有预测片段")
+    selected.sort(key=lambda item: (item[0], item[1]))
+    return "".join(item[2] for item in selected)
 
 
 def load_jsonl(path: Path) -> list[dict]:
@@ -291,11 +334,19 @@ def fmt_ms(x: float) -> str:
 
 def main() -> int:
     p = argparse.ArgumentParser(description="evaluate ASR spike output")
-    p.add_argument("--golden", type=Path, required=True, help="标注 JSONL")
+    p.add_argument("--golden", type=Path, help="带时间标注 JSONL")
+    p.add_argument("--reference-text", type=Path, help="盲听得到的纯文本参考转写")
     p.add_argument("--pred", type=Path, nargs="+", required=True, help="一个或多个预测 JSON")
     p.add_argument("--target-cer", type=float, default=0.15)
     p.add_argument("--target-boundary-p90-ms", type=float, default=200.0)
     p.add_argument("--target-coverage", type=float, default=0.95)
+    p.add_argument(
+        "--text-range-ms",
+        nargs=2,
+        type=int,
+        metavar=("START_MS", "END_MS"),
+        help="纯文本评测对应的音频范围；参考文本应覆盖该范围内完整句子",
+    )
     p.add_argument(
         "--crop-pred",
         action="store_true",
@@ -304,7 +355,30 @@ def main() -> int:
     p.add_argument("--json-out", type=Path, help="把结果写成 JSON")
     args = p.parse_args()
 
-    all_gold = load_jsonl(args.golden)
+    if (args.golden is None) == (args.reference_text is None):
+        p.error("必须且只能指定 --golden 或 --reference-text 其中一个")
+    if args.reference_text and args.crop_pred:
+        p.error("--crop-pred 只适用于带时间标注的 --golden")
+    if args.text_range_ms:
+        start_ms, end_ms = args.text_range_ms
+        if args.reference_text is None:
+            p.error("--text-range-ms 只适用于 --reference-text")
+        if start_ms < 0 or end_ms <= start_ms:
+            p.error("--text-range-ms 必须是有效的起止毫秒范围")
+
+    if args.reference_text:
+        try:
+            reference_text = args.reference_text.read_text(encoding="utf-8-sig")
+            if not normalize(reference_text):
+                raise ValueError("参考文本归一化后为空")
+        except (OSError, ValueError) as exc:
+            print(f"无法读取参考文本：{exc}", file=sys.stderr)
+            return 1
+        all_gold = None
+    else:
+        all_gold = load_jsonl(args.golden)
+        reference_text = None
+
     targets = {
         "cer": args.target_cer,
         "boundaryP90Ms": args.target_boundary_p90_ms,
@@ -314,8 +388,32 @@ def main() -> int:
     results = []
     for pred_path in args.pred:
         payload = json.loads(pred_path.read_text(encoding="utf-8"))
-        audio = payload.get("audio")
         pred = payload.get("segments", [])
+        if reference_text is not None:
+            try:
+                hypothesis = transcript_from_segments(
+                    pred,
+                    tuple(args.text_range_ms) if args.text_range_ms else None,
+                )
+                metrics = evaluate_transcript_text(reference_text, hypothesis)
+            except ValueError as exc:
+                print(f"无法评测 {pred_path.name}：{exc}", file=sys.stderr)
+                return 1
+            checks = {"CER": metrics["cer"] <= targets["cer"]}
+            results.append(
+                {
+                    "prediction": pred_path.name,
+                    "model": payload.get("model"),
+                    "backend": payload.get("backend"),
+                    "scope": "transcript-only",
+                    **metrics,
+                    "checks": checks,
+                    "passed": all(checks.values()),
+                }
+            )
+            continue
+
+        audio = payload.get("audio")
         audio_key = Path(audio).name if audio else None
         gold = [g for g in all_gold if Path(g["audio"]).name == audio_key] if audio_key else all_gold
         if not gold:
@@ -346,37 +444,56 @@ def main() -> int:
         print("没有任何结果可比对", file=sys.stderr)
         return 1
 
-    header = (
-        f"{'model':<34}{'CER':>9}{'P90':>10}{'coverage':>10}{'missed':>8}{'spurious':>9}{'result':>8}"
-    )
+    if reference_text is not None:
+        header = (
+            f"{'model':<34}{'CER':>9}{'ref chars':>11}{'hyp chars':>11}"
+            f"{'errors':>9}{'result':>8}"
+        )
+    else:
+        header = (
+            f"{'model':<34}{'CER':>9}{'P90':>10}{'coverage':>10}{'missed':>8}{'spurious':>9}{'result':>8}"
+        )
     print(header)
     print("-" * len(header))
     for r in results:
         model = str(r["model"] or r["prediction"])
-        print(
-            f"{model[:32]:<34}"
-            f"{fmt_pct(r['cer']):>9}"
-            f"{fmt_ms(r['boundaryP90Ms']):>10}"
-            f"{fmt_pct(r['coverage']):>10}"
-            f"{r['missed']:>8}"
-            f"{r['spurious']:>9}"
-            f"{'PASS' if r['passed'] else 'FAIL':>8}"
-        )
+        if r.get("scope") == "transcript-only":
+            print(
+                f"{model[:32]:<34}"
+                f"{fmt_pct(r['cer']):>9}"
+                f"{r['referenceChars']:>11}"
+                f"{r['hypothesisChars']:>11}"
+                f"{r['editErrors']:>9}"
+                f"{'PASS' if r['passed'] else 'FAIL':>8}"
+            )
+        else:
+            print(
+                f"{model[:32]:<34}"
+                f"{fmt_pct(r['cer']):>9}"
+                f"{fmt_ms(r['boundaryP90Ms']):>10}"
+                f"{fmt_pct(r['coverage']):>10}"
+                f"{r['missed']:>8}"
+                f"{r['spurious']:>9}"
+                f"{'PASS' if r['passed'] else 'FAIL':>8}"
+            )
 
     print()
-    print(
-        f"目标：CER <= {fmt_pct(targets['cer'])}，"
-        f"边界误差 P90 <= {fmt_ms(targets['boundaryP90Ms'])}，"
-        f"覆盖 >= {fmt_pct(targets['coverage'])}"
-    )
+    if reference_text is not None:
+        print(f"目标：CER <= {fmt_pct(targets['cer'])}；纯文本模式不评估边界误差与覆盖率")
+    else:
+        print(
+            f"目标：CER <= {fmt_pct(targets['cer'])}，"
+            f"边界误差 P90 <= {fmt_ms(targets['boundaryP90Ms'])}，"
+            f"覆盖 >= {fmt_pct(targets['coverage'])}"
+        )
 
     for r in results:
-        if r["splitGroups"]:
+        if r.get("splitGroups", 0):
             print(
                 f"  注：{r['prediction']} 的 {r['splitGroups']} 条原句含拆句标注；"
                 "文字按时间拼接，边界仅比较原句外部起点，不评估说话人切换点"
             )
-        if r["matchStrategy"] == "id" and r["spurious"]:
+        if r.get("matchStrategy") == "id" and r["spurious"]:
             print(
                 f"  注：{r['prediction']} 按转写 id 配对，"
                 f"「误检」列的 {r['spurious']} 段其实是你没标注到的句子，不是识别错误"
