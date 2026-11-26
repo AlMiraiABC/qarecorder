@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>QARecorder 人工校验</title>
+<style>
+:root { color-scheme: light dark; }
+body { max-width: 1100px; margin: 20px auto; padding: 0 16px; font: 15px/1.6 system-ui; }
+header { position: sticky; top: 0; background: Canvas; padding: 12px; border: 1px solid GrayText; z-index: 1; }
+label { display: block; margin: 6px 0; } input,button,select,textarea { font: inherit; padding: 5px; }
+audio,textarea { width: 100%; box-sizing: border-box; } textarea { min-height: 80px; }
+article { border: 1px solid GrayText; padding: 12px; margin: 14px 0; border-radius: 8px; }
+.teacher { white-space: pre-wrap; color: GrayText; } .times { display: flex; gap: 12px; flex-wrap: wrap; }
+#status { white-space: pre-wrap; } .warning { color: #d65b16; } button { cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>人工校验：教师参考 → 人工真值</h1>
+<p>全部在本机运行，不上传音频。导入提取工具生成的 review.jsonl 或本页草稿 JSON；可选择三个摘录音频，也可选择完整原录音。时间单位均为毫秒。</p>
+<header>
+<label>校验数据／草稿 <input id="data" type="file" accept=".jsonl,.json" /></label>
+<label>音频（可多选，按文件名匹配）<input id="audio" type="file" accept="audio/*" multiple /></label>
+<label>播放方式 <select id="mode"><option value="clip">摘录音频（局部 offset）</option><option value="original">完整原录音（原始 offset）</option></select></label>
+<audio id="player" controls preload="metadata"></audio>
+<button id="save">暂存</button> <button id="draft">导出草稿 JSON</button> <button id="export">导出已完成校验 JSONL</button>
+<button id="add">补充漏句</button>
+<p id="status" role="status" aria-live="polite">尚未导入数据。草稿暂存在此浏览器；请定期导出备份。</p>
+</header>
+<main id="rows"></main>
+<script src="review.js"></script>
+</body>
+</html>

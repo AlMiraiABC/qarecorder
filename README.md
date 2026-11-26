@@ -104,6 +104,15 @@ uv run python dev_local.py   # 监听 127.0.0.1:8000，token=dev-token
 | [tools/chat.html](tools/chat.html) | 问答：流式答案、点引用直接播放、写操作确认 |
 | [tools/annotate.html](tools/annotate.html) | 逐句校对并导出 `golden.jsonl`（含说话人标记），供 [experiments/asr-spike](experiments/asr-spike/) 评测 |
 | [tools/blind-annotate.html](tools/blind-annotate.html) | 本地盲标音频，不显示 ASR 转写，标记句子时间并导出独立 `golden.jsonl` |
+| [tools/review.html](tools/review.html) | 教师结果人工校验：按 ID 跳转 offset 播放、逐条校对、本机暂存和草稿／最终 JSONL 导出 |
+
+人工校验页面直接打开即可，无需服务端。导入提取的 `review.jsonl`，再选择同名摘录音频（可多选），
+或切换完整原录音模式并选择原文件。每条记录保留独立 ID；开始／结束输入为摘录内毫秒，
+最终 `human-reviewed.jsonl` 的 `startMs`／`endMs` 自动换算成原录音毫秒。
+校对文字或时间修改后需要重新勾选确认；全部记录确认后才允许最终导出。
+非语音可明确排除，漏句可补充；跨边界句只填写摘录内听到的内容。
+草稿可随时导出并重新导入，浏览器暂存不包含音频且不替代文件备份。
+最终文件用于分别比较教师和项目结果；高差异抽样不代表全录音平均准确率。
 
 内存实现的数据在进程退出后丢失，仅供本地调试与演示。
 关闭页面后可通过上传时显示的任务 ID 重新查询转写状态；持久化模式下任务保留于本地数据库。
