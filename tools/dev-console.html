@@ -25,7 +25,7 @@
 </head>
 <body>
 <h1>QARecorder 开发控制台</h1>
-<div class="hint">连的是 <code>apps/server/dev_local.py</code>：内存存储 + 真实 ASR，重启即清空。</div>
+<div class="hint">连接本地开发服务；数据能否保留取决于使用的是内存模式还是持久化模式。</div>
 
 <section>
   <h2>连接</h2>
@@ -91,10 +91,17 @@ $('upload').onclick = async () => {
     const created = await (await api('/v1/audio-sources', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ absoluteStartDateTime: start.toISOString(), absoluteEndDateTime: end.toISOString() }),
+      body: JSON.stringify({
+        absoluteStartDateTime: start.toISOString(),
+        absoluteEndDateTime: end.toISOString(),
+        metadata: { fileName: file.name },
+      }),
     })).json();
 
-    const partSize = 1024 * 1024;
+    const partSize = created.partSize;
+    if (!Number.isSafeInteger(partSize) || partSize <= 0) {
+      throw new Error('服务端返回的分片大小无效');
+    }
     const total = Math.ceil(file.size / partSize);
     for (let n = 1; n <= total; n++) {
       const chunk = file.slice((n - 1) * partSize, n * partSize);
@@ -115,11 +122,18 @@ $('upload').onclick = async () => {
     })).json();
     log(`已提交，任务 #${done.jobId}；等待转写…`);
 
+    let found = false;
     for (let i = 0; i < 60; i++) {
       await new Promise((r) => setTimeout(r, 2000));
-      const items = await list();
-      if (items.length) { log(`转写完成，共 ${items.length} 条`); break; }
+      const items = await listForAudio(created.id);
+      if (items.length) {
+        renderList(items);
+        log(`已发现本次音频的转写：${items.length} 条`);
+        found = true;
+        break;
+      }
     }
+    if (!found) log('尚未发现本次音频的转写：任务可能仍在处理、失败或没有识别到语音，请检查服务端。');
   } catch (e) {
     log('失败：' + e.message);
   } finally {
@@ -127,9 +141,31 @@ $('upload').onclick = async () => {
   }
 };
 
+async function listForAudio(audioId) {
+  const items = [];
+  let cursor = null;
+  const seen = new Set();
+  for (let page = 0; page < 500; page++) {
+    const query = new URLSearchParams({ limit: '200' });
+    if (cursor !== null) query.set('cursor', String(cursor));
+    const body = await (await api('/v1/transcripts?' + query)).json();
+    items.push(...body.items.filter((item) => item.audioSourceId === audioId));
+    if (body.nextCursor == null) return items;
+    if (seen.has(body.nextCursor)) throw new Error('转写列表分页未推进');
+    seen.add(body.nextCursor);
+    cursor = body.nextCursor;
+  }
+  throw new Error('转写列表超过 10 万条，无法确认本次音频结果');
+}
+
 async function list() {
   const body = await (await api('/v1/transcripts?limit=200')).json();
-  const items = body.items || [];
+  const items = body.items;
+  renderList(items);
+  return items;
+}
+
+function renderList(items) {
   $('count').textContent = items.length;
   const ul = $('list');
   ul.innerHTML = '';
@@ -146,7 +182,6 @@ async function list() {
     li.onclick = () => play(it);
     ul.appendChild(li);
   }
-  return items;
 }
 
 async function play(item) {
