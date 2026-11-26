@@ -45,6 +45,9 @@
 <section>
   <h2>转写列表 <span class="badge" id="count">0</span></h2>
   <button id="refresh">刷新</button>
+  <button id="previous" disabled>上一页</button>
+  <button id="next" disabled>下一页</button>
+  <span id="pageInfo" aria-live="polite">尚未加载</span>
   <ul id="list"></ul>
   <audio id="player" controls hidden></audio>
 </section>
@@ -55,6 +58,10 @@ const log = (msg) => { $('log').textContent = msg + '\n' + $('log').textContent;
 
 const auth = () => ({ Authorization: 'Bearer ' + $('token').value });
 const base = () => $('base').value.replace(/\/$/, '');
+let pageCursors = [null];
+let nextPageCursor = null;
+let showingPages = false;
+let listVersion = 0;
 
 async function api(path, opts = {}) {
   const res = await fetch(base() + path, { ...opts, headers: { ...auth(), ...(opts.headers || {}) } });
@@ -127,7 +134,11 @@ $('upload').onclick = async () => {
       await new Promise((r) => setTimeout(r, 2000));
       const items = await listForAudio(created.id);
       if (items.length) {
+        listVersion++;
+        showingPages = false;
         renderList(items);
+        $('pageInfo').textContent = '本次音频的转写';
+        updatePagination();
         log(`已发现本次音频的转写：${items.length} 条`);
         found = true;
         break;
@@ -158,11 +169,34 @@ async function listForAudio(audioId) {
   throw new Error('转写列表超过 10 万条，无法确认本次音频结果');
 }
 
-async function list() {
-  const body = await (await api('/v1/transcripts?limit=200')).json();
-  const items = body.items;
-  renderList(items);
-  return items;
+function updatePagination(loading = false) {
+  $('refresh').disabled = loading;
+  $('previous').disabled = loading || !showingPages || pageCursors.length === 1;
+  $('next').disabled = loading || !showingPages || nextPageCursor == null;
+}
+
+async function showPage(cursors) {
+  const version = ++listVersion;
+  updatePagination(true);
+  try {
+    const cursor = cursors[cursors.length - 1];
+    const query = new URLSearchParams({ limit: '200' });
+    if (cursor !== null) query.set('cursor', String(cursor));
+    const body = await (await api('/v1/transcripts?' + query)).json();
+    if (version !== listVersion) return;
+    if (body.nextCursor != null && cursors.includes(body.nextCursor)) {
+      throw new Error('转写列表分页未推进');
+    }
+    pageCursors = cursors;
+    nextPageCursor = body.nextCursor;
+    showingPages = true;
+    renderList(body.items);
+    $('pageInfo').textContent = `第 ${cursors.length} 页（每页最多 200 条）`;
+  } catch (e) {
+    if (version === listVersion) log('加载转写失败：' + e.message);
+  } finally {
+    if (version === listVersion) updatePagination();
+  }
 }
 
 function renderList(items) {
@@ -202,7 +236,9 @@ async function play(item) {
   }
 }
 
-$('refresh').onclick = () => list().catch((e) => log('刷新失败：' + e.message));
+$('refresh').onclick = () => showPage([null]);
+$('previous').onclick = () => showPage(pageCursors.slice(0, -1));
+$('next').onclick = () => showPage([...pageCursors, nextPageCursor]);
 </script>
 </body>
 </html>

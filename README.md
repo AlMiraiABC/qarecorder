@@ -96,7 +96,7 @@ uv run python dev_local.py   # 监听 127.0.0.1:8000，token=dev-token
 
 | 页面 | 用途 |
 | --- | --- |
-| [tools/dev-console.html](tools/dev-console.html) | 分片上传音频、看音源与转写列表 |
+| [tools/dev-console.html](tools/dev-console.html) | 分片上传音频、分页浏览转写并播放 |
 | [tools/timeline.html](tools/timeline.html) | 时间线 + 波形，播放跟随高亮，就地改错字 |
 | [tools/search.html](tools/search.html) | 语义检索：问一句话，找到原话并直接播放 |
 | [tools/library.html](tools/library.html) | 库管理：删除范围预览（dryRun）、导出下载、打标签并查看命中句 |
