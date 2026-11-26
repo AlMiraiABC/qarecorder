@@ -9,7 +9,9 @@
   body { font: 14px/1.6 system-ui, "Segoe UI", sans-serif; margin: 0; display: flex; flex-direction: column; height: 100vh; }
   header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   h1 { font-size: 15px; margin: 0; font-weight: 600; }
-  input, button { padding: 5px 10px; font: inherit; }
+  input, button, select { padding: 5px 10px; font: inherit; }
+  .speaker { max-width: 160px; }
+  .row .edit:focus { opacity: 1; }
   input[type=date] { width: 150px; }
   input[type=password] { width: 120px; }
   #status { opacity: .6; font-size: 12px; margin-left: auto; }
@@ -36,6 +38,7 @@
   <h1>时间线</h1>
   <input id="date" type="date" />
   <button id="load">加载</button>
+  <a href="speakers.html" target="_blank" rel="noopener">管理／新建说话人</a>
   <input id="token" type="password" value="dev-token" />
   <span id="status">未加载</span>
 </header>
@@ -48,7 +51,7 @@ const API = 'http://127.0.0.1:8000';
 const $ = (id) => document.getElementById(id);
 const auth = () => ({ Authorization: 'Bearer ' + $('token').value });
 
-const state = { items: [], audioId: null, sorted: [], activeId: null, wave: null };
+const state = { items: [], speakers: [], audioId: null, sorted: [], activeId: null, wave: null };
 
 $('date').value = new Date().toISOString().slice(0, 10);
 
@@ -105,7 +108,40 @@ function render() {
     edit.className = 'edit';
     edit.textContent = '改';
     edit.onclick = (e) => { e.stopPropagation(); startEdit(row, item, txt); };
-    row.append(ts, txt, edit);
+    const speaker = document.createElement('select');
+    speaker.className = 'speaker';
+    speaker.setAttribute('aria-label', `转写 #${item.id} 的说话人`);
+    const unknown = document.createElement('option');
+    unknown.value = '';
+    unknown.textContent = '未标注';
+    unknown.disabled = true;
+    speaker.append(unknown);
+    for (const person of state.speakers) {
+      const option = document.createElement('option');
+      option.value = String(person.id);
+      option.textContent = person.name;
+      speaker.append(option);
+    }
+    speaker.value = item.speakerId == null ? '' : String(item.speakerId);
+    speaker.onclick = (e) => e.stopPropagation();
+    speaker.onchange = async () => {
+      speaker.disabled = true;
+      try {
+        const updated = await (await api(`/v1/transcripts/${item.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ speakerId: Number(speaker.value) }),
+        })).json();
+        item.speakerId = updated.speakerId;
+        $('status').textContent = `已保存 #${item.id} 的说话人`;
+      } catch (e) {
+        speaker.value = item.speakerId == null ? '' : String(item.speakerId);
+        $('status').textContent = '说话人保存失败：' + e.message;
+      } finally {
+        speaker.disabled = false;
+      }
+    };
+    row.append(ts, txt, speaker, edit);
     row.onclick = () => play(item);
     groups.appendChild(row);
   }
@@ -254,7 +290,12 @@ $('load').onclick = async () => {
   try {
     const from = new Date(`${day}T00:00:00`).toISOString();
     const to = new Date(new Date(`${day}T00:00:00`).getTime() + 86400000).toISOString();
-    state.items = await loadAll(from, to);
+    const [items, people] = await Promise.all([
+      loadAll(from, to),
+      api('/v1/speakers').then((res) => res.json()),
+    ]);
+    state.items = items;
+    state.speakers = people.items;
     state.audioId = null;
     render();
     $('status').textContent = `${state.items.length} 条`;
