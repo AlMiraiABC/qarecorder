@@ -463,6 +463,25 @@ async def test_enqueue_is_idempotent_per_audio(pool: asyncpg.Pool) -> None:
     assert first.id == second.id
 
 
+async def test_owned_claim_recovers_only_abandoned_jobs(pool: asyncpg.Pool) -> None:
+    await _clear_jobs(pool)
+    user_id = await _make_user(pool, "queue-recovery")
+    audio_id = await _audio_for(pool, user_id)
+    repo = PgTranscriptionJobRepo(pool)
+    job = await repo.enqueue(user_id=user_id, audio_source_id=audio_id)
+    async with repo.claim() as first:
+        assert first is not None and first.id == job.id
+        async with repo.claim() as competing:
+            assert competing is None
+    async with repo.claim() as recovered:
+        assert recovered is not None and recovered.id == job.id
+        assert recovered.attempts == 2
+        assert "interrupted" in recovered.last_error
+        await repo.mark_done(job_id=recovered.id)
+    async with repo.claim() as finished:
+        assert finished is None
+
+
 async def test_claim_next_is_exclusive(pool: asyncpg.Pool) -> None:
     """两个 worker 并发取任务时，只有一个能拿到。SKIP LOCKED 的核心保证。"""
     await _clear_jobs(pool)

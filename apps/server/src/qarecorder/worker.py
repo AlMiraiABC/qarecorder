@@ -59,21 +59,32 @@ class TranscriptionWorker:
 
     async def run_once(self) -> bool:
         """处理一个任务。返回 False 表示当前没有待处理任务。"""
-        job = await self.jobs.claim_next()
-        if job is None:
-            return False
+        async with self.jobs.claim() as job:
+            if job is None:
+                return False
 
-        try:
-            count = await self._process(job)
-            await self.jobs.mark_done(job_id=job.id)
-            self._log("transcription done", job_id=job.id, rows=count)
-            await self._notify_transcribed(job)
-        except Exception as exc:  # 任何异常都要落到任务表，不能静默
-            status = await self.jobs.mark_retry(
-                job_id=job.id, error=f"{type(exc).__name__}: {exc}", max_attempts=self.max_attempts
-            )
-            self._log("transcription failed", job_id=job.id, status=status, error=str(exc))
-        return True
+            try:
+                if job.attempts > self.max_attempts:
+                    raise RuntimeError("Interrupted transcription exhausted retry limit")
+                processing = asyncio.create_task(self._process(job))
+                try:
+                    count = await asyncio.shield(processing)
+                except asyncio.CancelledError:
+                    # to_thread 无法取消：等底层推理和写入结束才释放任务锁。
+                    try:
+                        await processing
+                    except Exception as exc:
+                        self._log("interrupted transcription failed", job_id=job.id, error=str(exc))
+                    raise
+                await self.jobs.mark_done(job_id=job.id)
+                self._log("transcription done", job_id=job.id, rows=count)
+                await self._notify_transcribed(job)
+            except Exception as exc:  # 任何异常都要落到任务表，不能静默
+                status = await self.jobs.mark_retry(
+                    job_id=job.id, error=f"{type(exc).__name__}: {exc}", max_attempts=self.max_attempts
+                )
+                self._log("transcription failed", job_id=job.id, status=status, error=str(exc))
+            return True
 
     async def _notify_transcribed(self, job: TranscriptionJob) -> None:
         """索引失败不能把已成功的转写拖成失败：否则一次 embedding 故障会导致重复转写。"""

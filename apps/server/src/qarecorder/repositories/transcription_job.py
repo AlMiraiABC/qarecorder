@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -49,6 +51,8 @@ class TranscriptionJobRepo(Protocol):
     async def enqueue(self, *, user_id: int, audio_source_id: int) -> TranscriptionJob: ...
 
     async def claim_next(self) -> TranscriptionJob | None: ...
+
+    def claim(self) -> AbstractAsyncContextManager[TranscriptionJob | None]: ...
 
     async def mark_done(self, *, job_id: int) -> None: ...
 
@@ -104,6 +108,43 @@ class PgTranscriptionJobRepo:
             )
         return _row(row) if row else None
 
+    @asynccontextmanager
+    async def claim(self) -> AsyncIterator[TranscriptionJob | None]:
+        # 会话锁随连接断开释放；活跃 worker 持有锁，崩溃遗留的 running 可重新领取。
+        async with self._pool.acquire() as conn:
+            candidates = await conn.fetch(
+                "SELECT id FROM transcription_job WHERE status IN ('pending', 'running') "
+                "ORDER BY created_at"
+            )
+            for candidate in candidates:
+                job_id = candidate["id"]
+                locked = await conn.fetchval(
+                    "SELECT pg_try_advisory_lock(136323, $1::integer)", job_id
+                )
+                if not locked:
+                    continue
+                try:
+                    row = await conn.fetchrow(
+                        f"""
+                        UPDATE transcription_job
+                           SET status = 'running', attempts = attempts + 1,
+                               started_at = now(), updated_at = now(),
+                               last_error = CASE WHEN status = 'running'
+                                   THEN 'Previous worker interrupted; retrying' ELSE last_error END
+                         WHERE id = $1 AND status IN ('pending', 'running')
+                        RETURNING {COLUMNS}
+                        """,
+                        job_id,
+                    )
+                    if row is not None:
+                        yield _row(row)
+                        return
+                finally:
+                    await conn.execute(
+                        "SELECT pg_advisory_unlock(136323, $1::integer)", job_id
+                    )
+            yield None
+
     async def mark_done(self, *, job_id: int) -> None:
         async with self._pool.acquire() as conn:
             await conn.execute(
@@ -142,11 +183,29 @@ class PgTranscriptionJobRepo:
         return _row(row) if row else None
 
 
+
 class InMemoryTranscriptionJobRepo:
     def __init__(self) -> None:
         self._jobs: dict[int, TranscriptionJob] = {}
         self._by_audio: dict[int, int] = {}
         self._next_id = 1
+        self._active: set[int] = set()
+
+    @asynccontextmanager
+    async def claim(self) -> AsyncIterator[TranscriptionJob | None]:
+        for job in sorted(self._jobs.values(), key=lambda j: j.id):
+            if job.status in {"pending", "running"} and job.id not in self._active:
+                if job.status == "running":
+                    job.last_error = "Previous worker interrupted; retrying"
+                self._active.add(job.id)
+                job.status = "running"
+                job.attempts += 1
+                try:
+                    yield job
+                finally:
+                    self._active.remove(job.id)
+                return
+        yield None
 
     async def enqueue(self, *, user_id: int, audio_source_id: int) -> TranscriptionJob:
         existing = self._by_audio.get(audio_source_id)

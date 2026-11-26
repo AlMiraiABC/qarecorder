@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import wave
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 
 import numpy as np
+import pytest
 
 from qarecorder.audio import EnergyVad
 from qarecorder.repositories import (
@@ -108,6 +110,95 @@ async def test_successful_transcription_writes_rows(
     assert finished is not None
     assert finished.status == "done"
     assert finished.attempts == 1
+
+
+async def test_interrupted_job_is_reclaimed_without_duplicate_rows(
+    audio_repo, stt_repo, jobs, store
+):
+    audio_id = await _ready_source(audio_repo, store, make_wav())
+    job = await jobs.enqueue(user_id=1, audio_source_id=audio_id)
+    asr = FakeAsr()
+    worker = build_worker(
+        audio_repo=audio_repo, stt_repo=stt_repo, jobs=jobs, store=store, asr=asr
+    )
+    async with jobs.claim() as claimed:
+        assert claimed.id == job.id
+        await worker._process(claimed)
+    assert job.status == "running"
+    assert await worker.run_once()
+    rows = await stt_repo.list_for_audio(user_id=1, audio_source_id=audio_id)
+    assert len(rows) == 1
+    assert job.status == "done"
+    assert job.attempts == 2
+
+
+async def test_active_job_is_not_reclaimed(jobs):
+    await jobs.enqueue(user_id=1, audio_source_id=99)
+    async with jobs.claim() as first:
+        assert first is not None
+        async with jobs.claim() as second:
+            assert second is None
+
+
+async def test_cancelled_claim_releases_ownership(jobs):
+    job = await jobs.enqueue(user_id=1, audio_source_id=99)
+    started = asyncio.Event()
+
+    async def interrupted():
+        async with jobs.claim():
+            started.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(interrupted())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    async with jobs.claim() as recovered:
+        assert recovered.id == job.id
+        assert recovered.attempts == 2
+
+
+async def test_worker_keeps_ownership_until_cancelled_processing_finishes(
+    audio_repo, stt_repo, jobs, store, monkeypatch
+):
+    await jobs.enqueue(user_id=1, audio_source_id=99)
+    worker = build_worker(
+        audio_repo=audio_repo, stt_repo=stt_repo, jobs=jobs, store=store, asr=FakeAsr()
+    )
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def process(job):
+        started.set()
+        await finish.wait()
+        return 0
+
+    monkeypatch.setattr(worker, "_process", process)
+    task = asyncio.create_task(worker.run_once())
+    await started.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    async with jobs.claim() as competing:
+        assert competing is None
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    async with jobs.claim() as recovered:
+        assert recovered is not None
+
+
+async def test_interrupted_job_stops_at_retry_limit(audio_repo, stt_repo, jobs, store):
+    job = await jobs.enqueue(user_id=1, audio_source_id=99)
+    for _ in range(3):
+        async with jobs.claim():
+            pass
+    worker = build_worker(
+        audio_repo=audio_repo, stt_repo=stt_repo, jobs=jobs, store=store, asr=FakeAsr()
+    )
+    await worker.run_once()
+    assert job.status == "failed"
+    assert "retry limit" in job.last_error
 
 
 async def test_missing_audio_source_goes_back_to_pending(
