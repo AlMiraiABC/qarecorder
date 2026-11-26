@@ -214,7 +214,11 @@ async def build() -> tuple[Any, list[Any], Any]:
         stt_repo=stt_repo,
         jobs=PgTranscriptionJobRepo(pool),
         store=store,
-        asr=FasterWhisperAsr(settings.asr_model),
+        asr=FasterWhisperAsr(
+            settings.asr_model,
+            device=settings.asr_device,
+            compute_type=settings.asr_compute_type,
+        ),
         vad=SileroVad(min_silence_ms=settings.vad_min_silence_ms),
         search=search_service,
         purge_tasks=purge_tasks,

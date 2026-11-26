@@ -27,6 +27,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gpu = [
+    "nvidia-cublas-cu12>=12,<=12.9.2.10; sys_platform == 'win32'",
+    "nvidia-cudnn-cu12>=9,<10; sys_platform == 'win32'",
+]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",

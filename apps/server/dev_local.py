@@ -78,7 +78,11 @@ def build_app() -> tuple[Any, list[BackgroundWorker]]:
         stt_repo=stt_repo,
         jobs=InMemoryTranscriptionJobRepo(),
         store=store,
-        asr=FasterWhisperAsr(settings.asr_model),
+        asr=FasterWhisperAsr(
+            settings.asr_model,
+            device=settings.asr_device,
+            compute_type=settings.asr_compute_type,
+        ),
         vad=SileroVad(min_silence_ms=settings.vad_min_silence_ms),
         search=search_service,
         purge_tasks=InMemoryPurgeTaskRepo(),

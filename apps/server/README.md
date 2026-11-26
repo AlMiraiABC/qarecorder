@@ -69,6 +69,25 @@ uv run python dev_local.py
 | [speakers.html](../../tools/speakers.html) | 说话人：建档、改名转正、合并、看声纹样本 |
 | [annotate.html](../../tools/annotate.html) | 逐句校对、标说话人、导出 `golden.jsonl` 给评测用 |
 
+### NVIDIA GPU 转写（Windows）
+
+默认仍为 CPU / int8。正式入口、内存入口和持久化入口均读取 `ASR_DEVICE` 与
+`ASR_COMPUTE_TYPE`。Windows 可用可选依赖提供 CUDA 12 cuBLAS 与 cuDNN 9 DLL，
+无需修改系统 PATH，但需要兼容的 NVIDIA 驱动：
+
+```powershell
+uv sync --frozen --extra dev --extra gpu
+$env:ASR_DEVICE = "cuda"
+$env:ASR_COMPUTE_TYPE = "float16"
+uv run --extra gpu python dev_pg.py
+# 内存演示也可用：uv run --extra gpu python dev_local.py
+```
+
+也可在本目录未提交的 `.env` 中保存 `ASR_DEVICE=cuda`、`ASR_COMPUTE_TYPE=float16`，
+重启服务生效。运行 `uv sync` 时继续带上 `--extra gpu`，避免移除可选运行库。
+6 GB 显存建议先使用默认 `small` 模型。GPU 加速仅针对 ASR，不代表检索向量模型或 VAD 也使用 GPU。
+CUDA 初始化或推理失败会保留错误，不会静默切回 CPU。
+
 ## 测试分层
 
 | 层 | 依赖 | 说明 |

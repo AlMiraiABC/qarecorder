@@ -10,6 +10,10 @@
 
 from __future__ import annotations
 
+import os
+import sys
+import sysconfig
+from pathlib import Path
 from typing import Protocol
 
 import numpy as np
@@ -41,6 +45,16 @@ class FasterWhisperAsr:
 
     def _ensure_model(self) -> object:
         if self._model is None:
+            if self.device in {"cuda", "auto"} and sys.platform == "win32":
+                # CTranslate2 通过 PATH 查找 CUDA DLL；可选 gpu extra 不安装到系统目录。
+                root = Path(sysconfig.get_path("purelib")) / "nvidia"
+                paths = os.environ.get("PATH", "").split(os.pathsep)
+                for library in ("cublas", "cudnn", "cuda_nvrtc"):
+                    directory = str(root / library / "bin")
+                    if Path(directory).is_dir() and directory not in paths:
+                        paths.insert(0, directory)
+                os.environ["PATH"] = os.pathsep.join(paths)
+
             from faster_whisper import WhisperModel
 
             self._model = WhisperModel(
