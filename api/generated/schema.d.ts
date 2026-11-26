@@ -184,6 +184,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/transcription-jobs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 查询当前用户的转写任务状态
+         * @description 任务可能因失败而重试；lastError 是最近一次失败原因，不代表任务已终止。
+         */
+        get: operations["getTranscriptionJob"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/transcripts": {
         parameters: {
             query?: never;
@@ -1214,9 +1236,9 @@ export interface operations {
                         sha256: string;
                         /**
                          * Format: int64
-                         * @description 转写任务 ID，可用它查询进度
+                         * @description 转写任务 ID，可查询任务状态
                          */
-                        jobId?: number;
+                        jobId: number;
                     };
                 };
             };
@@ -1230,6 +1252,39 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+        };
+    };
+    getTranscriptionJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 转写任务状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: int64 */
+                        id: number;
+                        /** Format: int64 */
+                        audioSourceId: number;
+                        /** @enum {string} */
+                        status: "pending" | "running" | "done" | "failed";
+                        attempts: number;
+                        lastError: string | null;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
         };
     };
     listTranscripts: {

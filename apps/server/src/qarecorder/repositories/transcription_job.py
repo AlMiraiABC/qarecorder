@@ -60,6 +60,8 @@ class TranscriptionJobRepo(Protocol):
 
     async def get(self, *, job_id: int) -> TranscriptionJob | None: ...
 
+    async def get_for_user(self, *, user_id: int, job_id: int) -> TranscriptionJob | None: ...
+
 
 class PgTranscriptionJobRepo:
     def __init__(self, pool: asyncpg.Pool) -> None:
@@ -182,6 +184,14 @@ class PgTranscriptionJobRepo:
             )
         return _row(row) if row else None
 
+    async def get_for_user(self, *, user_id: int, job_id: int) -> TranscriptionJob | None:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                f"SELECT {COLUMNS} FROM transcription_job WHERE id = $1 AND user_id = $2",
+                job_id,
+                user_id,
+            )
+        return _row(row) if row else None
 
 
 class InMemoryTranscriptionJobRepo:
@@ -248,3 +258,7 @@ class InMemoryTranscriptionJobRepo:
 
     async def get(self, *, job_id: int) -> TranscriptionJob | None:
         return self._jobs.get(job_id)
+
+    async def get_for_user(self, *, user_id: int, job_id: int) -> TranscriptionJob | None:
+        job = self._jobs.get(job_id)
+        return job if job is not None and job.user_id == user_id else None

@@ -463,6 +463,18 @@ async def test_enqueue_is_idempotent_per_audio(pool: asyncpg.Pool) -> None:
     assert first.id == second.id
 
 
+async def test_transcription_job_lookup_is_scoped_by_user(pool: asyncpg.Pool) -> None:
+    owner = await _make_user(pool, "queue-owner")
+    other = await _make_user(pool, "queue-other")
+    audio_id = await _audio_for(pool, owner)
+    repo = PgTranscriptionJobRepo(pool)
+    job = await repo.enqueue(user_id=owner, audio_source_id=audio_id)
+
+    assert await repo.get_for_user(user_id=owner, job_id=job.id) is not None
+    assert await repo.get_for_user(user_id=other, job_id=job.id) is None
+    assert await repo.get_for_user(user_id=owner, job_id=job.id + 1000000) is None
+
+
 async def test_owned_claim_recovers_only_abandoned_jobs(pool: asyncpg.Pool) -> None:
     await _clear_jobs(pool)
     user_id = await _make_user(pool, "queue-recovery")

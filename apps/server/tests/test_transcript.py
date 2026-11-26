@@ -9,12 +9,44 @@ import pytest
 from httpx import AsyncClient
 
 from qarecorder.main import Resources
-from qarecorder.repositories import InMemoryAudioSourceRepo, InMemorySttTextRepo, drafts_to_rows
+from qarecorder.repositories import (
+    InMemoryAudioSourceRepo,
+    InMemorySttTextRepo,
+    InMemoryTranscriptionJobRepo,
+    drafts_to_rows,
+)
 from qarecorder.storage import InMemoryStore
 from qarecorder.transcribe import SttDraft
 
 BASE = datetime(2026, 11, 23, 1, 0, tzinfo=UTC)
 PAYLOAD = bytes(range(64))  # 64 字节，便于核对切片
+
+
+async def test_transcription_job_status_and_ownership(
+    client: AsyncClient, auth_headers: dict[str, str], jobs: InMemoryTranscriptionJobRepo
+) -> None:
+    job = await jobs.enqueue(user_id=1, audio_source_id=10)
+    other = await jobs.enqueue(user_id=2, audio_source_id=20)
+
+    async def status() -> dict[str, Any]:
+        response = await client.get(f"/v1/transcription-jobs/{job.id}", headers=auth_headers)
+        assert response.status_code == 200
+        return response.json()
+
+    assert await status() == {
+        "id": job.id, "audioSourceId": 10, "status": "pending", "attempts": 0, "lastError": None,
+    }
+    await jobs.claim_next()
+    assert (await status())["status"] == "running"
+    await jobs.mark_retry(job_id=job.id, error="model unavailable", max_attempts=1)
+    assert (await status())["status"] == "failed"
+    assert (await status())["lastError"] == "model unavailable"
+    await jobs.mark_done(job_id=job.id)
+    assert (await status())["status"] == "done"
+
+    assert (await client.get(f"/v1/transcription-jobs/{other.id}", headers=auth_headers)).status_code == 404
+    assert (await client.get("/v1/transcription-jobs/999", headers=auth_headers)).status_code == 404
+    assert (await client.get(f"/v1/transcription-jobs/{job.id}")).status_code == 401
 
 
 def _dummy_store() -> InMemoryStore:

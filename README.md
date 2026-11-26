@@ -96,7 +96,7 @@ uv run python dev_local.py   # 监听 127.0.0.1:8000，token=dev-token
 
 | 页面 | 用途 |
 | --- | --- |
-| [tools/dev-console.html](tools/dev-console.html) | 分片上传音频、分页浏览转写并播放 |
+| [tools/dev-console.html](tools/dev-console.html) | 分片上传音频、按任务 ID 跟踪转写、分页浏览并播放 |
 | [tools/timeline.html](tools/timeline.html) | 时间线 + 波形，播放跟随高亮，就地改错字 |
 | [tools/search.html](tools/search.html) | 语义检索：问一句话，找到原话并直接播放 |
 | [tools/library.html](tools/library.html) | 库管理：删除范围预览（dryRun）、导出下载、打标签并查看命中句 |
@@ -106,6 +106,9 @@ uv run python dev_local.py   # 监听 127.0.0.1:8000，token=dev-token
 | [tools/blind-annotate.html](tools/blind-annotate.html) | 本地盲标音频，不显示 ASR 转写，标记句子时间并导出独立 `golden.jsonl` |
 
 内存实现的数据在进程退出后丢失，仅供本地调试与演示。
+关闭页面后可通过上传时显示的任务 ID 重新查询转写状态；持久化模式下任务保留于本地数据库。
+转写 worker 使用 PostgreSQL 会话锁区分活跃任务与中断遗留任务；服务重启后自动重新领取中断任务，达到重试上限则明确失败。
+开发控制台默认使用文件修改时间作为录音起点，可按实际情况修改；时长从音频元数据读取，无法读取时需手动填写。
 
 ## 设计要点
 

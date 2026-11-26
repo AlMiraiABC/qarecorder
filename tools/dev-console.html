@@ -38,8 +38,21 @@
 <section>
   <h2>上传音频</h2>
   <input id="file" type="file" accept="audio/*" />
+  <div>
+    <label for="recordingStart">录音开始时间（本机时区，留空使用文件修改时间）</label>
+    <input id="recordingStart" type="datetime-local" step="0.001" />
+  </div>
+  <div>
+    <label for="durationSeconds">音频时长（秒，留空自动读取）</label>
+    <input id="durationSeconds" type="number" min="0.001" step="0.001" />
+  </div>
+  <div class="hint">文件修改时间不一定是录音开始时间；请按实际情况填写。无法自动读取时长时可手动填写。</div>
   <button id="upload" disabled>上传并转写</button>
   <div id="log"></div>
+  <label for="jobId">转写任务 ID</label>
+  <input id="jobId" type="number" min="1" />
+  <button id="watchJob">查询并跟踪</button>
+  <div id="jobStatus" aria-live="polite"></div>
 </section>
 
 <section>
@@ -62,6 +75,8 @@ let pageCursors = [null];
 let nextPageCursor = null;
 let showingPages = false;
 let listVersion = 0;
+let monitorVersion = 0;
+let monitoringJob = null;
 
 async function api(path, opts = {}) {
   const res = await fetch(base() + path, { ...opts, headers: { ...auth(), ...(opts.headers || {}) } });
@@ -82,19 +97,51 @@ $('ping').onclick = async () => {
   }
 };
 
-$('file').onchange = () => { $('upload').disabled = !$('file').files.length; };
+$('file').onchange = () => {
+  $('recordingStart').value = '';
+  $('durationSeconds').value = '';
+  $('upload').disabled = !$('file').files.length;
+};
+
+function readAudioDuration(file) {
+  return new Promise((resolve, reject) => {
+    const audio = document.createElement('audio');
+    const url = URL.createObjectURL(file);
+    const timeout = setTimeout(() => finish(null), 30000);
+    function finish(seconds) {
+      clearTimeout(timeout);
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      URL.revokeObjectURL(url);
+      if (Number.isFinite(seconds) && seconds > 0) resolve(seconds);
+      else reject(new Error('无法读取音频时长，请手动填写音频时长（秒）'));
+    }
+    audio.preload = 'metadata';
+    audio.onloadedmetadata = () => finish(audio.duration);
+    audio.onerror = () => finish(null);
+    audio.src = url;
+  });
+}
 
 $('upload').onclick = async () => {
   const file = $('file').files[0];
   if (!file) return;
   $('upload').disabled = true;
+  $('file').disabled = true;
   try {
-    // 用文件修改时间作为起点，时长按 16kHz/16bit 单声道估算
-    const start = new Date(file.lastModified);
-    const seconds = Math.max(1, Math.round(file.size / 32000));
-    const end = new Date(start.getTime() + seconds * 1000);
+    const startInput = $('recordingStart').value;
+    const durationInput = $('durationSeconds').value;
+    const start = new Date(startInput || file.lastModified);
+    if (!Number.isFinite(start.getTime())) throw new Error('录音开始时间无效');
+    const seconds = durationInput === '' ? await readAudioDuration(file) : Number(durationInput);
+    const durationMs = Math.round(seconds * 1000);
+    if (!Number.isSafeInteger(durationMs) || durationMs <= 0) {
+      throw new Error('音频时长必须大于零且至少为 1 毫秒');
+    }
+    const end = new Date(start.getTime() + durationMs);
+    if (!Number.isFinite(end.getTime())) throw new Error('录音结束时间无效');
 
-    log(`创建音频源 ${file.name}（约 ${seconds}s）`);
+    log(`创建音频源 ${file.name}（${durationMs / 1000}s）`);
     const created = await (await api('/v1/audio-sources', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -127,29 +174,79 @@ $('upload').onclick = async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ totalParts: total, sha256 }),
     })).json();
-    log(`已提交，任务 #${done.jobId}；等待转写…`);
-
-    let found = false;
-    for (let i = 0; i < 60; i++) {
-      await new Promise((r) => setTimeout(r, 2000));
-      const items = await listForAudio(created.id);
-      if (items.length) {
-        listVersion++;
-        showingPages = false;
-        renderList(items);
-        $('pageInfo').textContent = '本次音频的转写';
-        updatePagination();
-        log(`已发现本次音频的转写：${items.length} 条`);
-        found = true;
-        break;
-      }
+    if (!Number.isSafeInteger(done.jobId) || done.jobId <= 0) {
+      throw new Error('服务端返回的转写任务 ID 无效');
     }
-    if (!found) log('尚未发现本次音频的转写：任务可能仍在处理、失败或没有识别到语音，请检查服务端。');
+    log(`已提交，任务 #${done.jobId}；请记下任务 ID，以便重新查询。`);
+    $('jobId').value = done.jobId;
+    void watchJob(done.jobId);
   } catch (e) {
     log('失败：' + e.message);
   } finally {
+    $('file').disabled = false;
     $('upload').disabled = false;
   }
+};
+
+async function watchJob(jobId) {
+  if (monitoringJob !== null && monitoringJob !== jobId) {
+    log(`已切换跟踪任务 #${jobId}；可使用任务 ID 重新查询 #${monitoringJob}。`);
+  }
+  const version = ++monitorVersion;
+  monitoringJob = jobId;
+  try {
+    for (;;) {
+      const job = await (await api(`/v1/transcription-jobs/${jobId}`)).json();
+      if (version !== monitorVersion) return;
+      if (job.status === 'failed') {
+        $('jobStatus').textContent = `任务 #${jobId} 转写失败：${job.lastError || '未提供失败原因'}`;
+        return;
+      }
+      if (job.status === 'done') {
+        $('jobStatus').textContent = `任务 #${jobId} 转写完成，正在加载结果…`;
+        try {
+          const items = await listForAudio(job.audioSourceId);
+          if (version !== monitorVersion) return;
+          listVersion++;
+          showingPages = false;
+          renderList(items);
+          $('pageInfo').textContent = '本次音频的转写';
+          updatePagination();
+          $('jobStatus').textContent = items.length
+            ? `任务 #${jobId} 转写完成：${items.length} 条`
+            : `任务 #${jobId} 转写完成，未识别到文字`;
+        } catch (e) {
+          if (version === monitorVersion) {
+            $('jobStatus').textContent = `任务 #${jobId} 转写完成，但加载结果失败：${e.message}`;
+          }
+        }
+        return;
+      }
+      if (job.status !== 'pending' && job.status !== 'running') {
+        throw new Error(`未知任务状态：${job.status}`);
+      }
+      const state = job.status === 'pending' ? '排队中' : '转写中';
+      const error = job.lastError ? `；上次失败：${job.lastError}` : '';
+      $('jobStatus').textContent = `任务 #${jobId} ${state}（已尝试 ${job.attempts} 次）${error}`;
+      await new Promise((r) => setTimeout(r, 5000));
+      if (version !== monitorVersion) return;
+    }
+  } catch (e) {
+    if (version === monitorVersion) {
+      $('jobStatus').textContent = `任务 #${jobId} 状态查询失败：${e.message}；请重新查询。`;
+    }
+  } finally {
+    if (version === monitorVersion) monitoringJob = null;
+  }
+}
+
+$('watchJob').onclick = () => {
+  const jobId = Number($('jobId').value);
+  if (!Number.isSafeInteger(jobId) || jobId <= 0) {
+    $('jobStatus').textContent = '请输入有效的转写任务 ID';
+    return;
+  }
+  void watchJob(jobId);
 };
 
 async function listForAudio(audioId) {

@@ -338,7 +338,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [id, status, sizeBytes, sha256]
+                required: [id, status, sizeBytes, sha256, jobId]
                 properties:
                   id:
                     type: integer
@@ -354,7 +354,7 @@ paths:
                   jobId:
                     type: integer
                     format: int64
-                    description: 转写任务 ID，可用它查询进度
+                    description: 转写任务 ID，可查询任务状态
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -363,6 +363,43 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+
+  /v1/transcription-jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getTranscriptionJob
+      tags: [transcript]
+      summary: 查询当前用户的转写任务状态
+      description: 任务可能因失败而重试；lastError 是最近一次失败原因，不代表任务已终止。
+      responses:
+        "200":
+          description: 转写任务状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, audioSourceId, status, attempts, lastError]
+                properties:
+                  id:
+                    type: integer
+                    format: int64
+                  audioSourceId:
+                    type: integer
+                    format: int64
+                  status:
+                    type: string
+                    enum: [pending, running, done, failed]
+                  attempts:
+                    type: integer
+                    minimum: 0
+                  lastError:
+                    type: string
+                    nullable: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/transcripts:
     get:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -48,11 +48,35 @@ class PlaybackRef(ApiModel):
     absolute_time: datetime
 
 
+class TranscriptionJobOut(ApiModel):
+    id: int
+    audio_source_id: int
+    status: Literal["pending", "running", "done", "failed"]
+    attempts: int
+    last_error: str | None
+
+
 def _res(request: Request) -> Any:
     return request.app.state.res
 
 
 ResDep = Annotated[Any, Depends(_res)]
+
+
+@router.get("/v1/transcription-jobs/{job_id}", response_model=TranscriptionJobOut)
+async def get_transcription_job(
+    job_id: int, user: CurrentUserDep, res: ResDep
+) -> TranscriptionJobOut:
+    job = await res.jobs.get_for_user(user_id=user.user_id, job_id=job_id)
+    if job is None:
+        raise AppError(404, "转写任务不存在")
+    return TranscriptionJobOut(
+        id=job.id,
+        audio_source_id=job.audio_source_id,
+        status=job.status,
+        attempts=job.attempts,
+        last_error=job.last_error,
+    )
 
 
 def _transcript_out(item: Any) -> TranscriptOut:
