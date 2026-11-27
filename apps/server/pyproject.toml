@@ -4,42 +4,52 @@ version = "0.1.0"
 description = "QARecorder 服务端"
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi>=0.115",
-    "uvicorn[standard]>=0.32",
-    "pydantic>=2.9",
-    "pydantic-settings>=2.6",
-    "asyncpg>=0.30",
-    "boto3>=1.35",
-    "httpx>=0.27",
-    "structlog>=24.4",
-    "numpy>=1.26",
-    # 上界不能放开：faster-whisper 1.2.x 与 av>=16 不兼容
-    # （TypeError: open() got an unexpected keyword argument 'metadata_errors'）。
-    # 区间内取到 15.1.0，已用 317 个测试与 17 分钟真实录音验证可用。
-    "av>=12,<16",
-    # Silero VAD 复用 faster-whisper 的实现；M1 起转写也用它
-    "faster-whisper>=1.1",
-    # 文本向量化（M3 检索）：onnxruntime 后端，不引入 torch
-    "fastembed>=0.9",
-    "qdrant-client>=1.12",
-    # Windows 没有系统时区数据库，zoneinfo 需要这份数据
-    "tzdata>=2024.1",
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "pydantic>=2.9",
+  "pydantic-settings>=2.6",
+  "asyncpg>=0.30",
+  "boto3>=1.35",
+  "httpx>=0.27",
+  "structlog>=24.4",
+  "numpy>=1.26",
+  # 上界不能放开：faster-whisper 1.2.x 与 av>=16 不兼容
+  # （TypeError: open() got an unexpected keyword argument 'metadata_errors'）。
+  # 区间内取到 15.1.0，已用 317 个测试与 17 分钟真实录音验证可用。
+  "av>=12,<16",
+  # Silero VAD 复用 faster-whisper；Whisper 识别仅保留为对比基线
+  "faster-whisper>=1.1",
+  "qwen-asr>=0.0.6,<0.1",
+  "torch==2.9.1",
+  # 文本向量化（M3 检索）：onnxruntime 后端，不引入 torch
+  "fastembed>=0.9",
+  "qdrant-client>=1.12",
+  # Windows 没有系统时区数据库，zoneinfo 需要这份数据
+  "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
 gpu = [
-    "nvidia-cublas-cu12>=12,<=12.9.2.10; sys_platform == 'win32'",
-    "nvidia-cudnn-cu12>=9,<10; sys_platform == 'win32'",
+  "nvidia-cublas-cu12>=12,<=12.9.2.10; sys_platform == 'win32'",
+  "nvidia-cudnn-cu12>=9,<10; sys_platform == 'win32'",
 ]
 dev = [
-    "pytest>=8.3",
-    "pytest-asyncio>=0.24",
-    "ruff>=0.7",
-    "mypy>=1.13",
-    # 集成测试：不依赖 Docker
-    "moto[server]>=5.0",
-    "pgserver>=0.1.4",
+  "pytest>=8.3",
+  "pytest-asyncio>=0.24",
+  "ruff>=0.7",
+  "mypy>=1.13",
+  # 集成测试：不依赖 Docker
+  "moto[server]>=5.0",
+  "pgserver>=0.1.4",
 ]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://mirrors.sjtug.sjtu.edu.cn/pytorch-wheels/cu128"
+explicit = true
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -68,7 +78,14 @@ strict = true
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["asyncpg.*", "boto3.*", "botocore.*", "faster_whisper.*", "fastembed.*"]
+module = [
+  "asyncpg.*",
+  "boto3.*",
+  "botocore.*",
+  "faster_whisper.*",
+  "fastembed.*",
+  "qwen_asr.*",
+]
 ignore_missing_imports = true
 
 # av 的类型标注在 15.x 已完整（open / AudioResampler / AudioFrame 均可导入），
@@ -79,6 +96,4 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 addopts = "-q"
-markers = [
-    "integration: 需要外部进程（moto / 嵌入式 PostgreSQL），无 Docker 也能跑",
-]
+markers = ["integration: 需要外部进程（moto / 嵌入式 PostgreSQL），无 Docker 也能跑"]

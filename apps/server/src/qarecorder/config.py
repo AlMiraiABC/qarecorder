@@ -37,9 +37,10 @@ class Settings(BaseSettings):
     timezone: str = "UTC"
 
     # 转写
-    asr_model: str = "small"
+    asr_model: str = "Qwen/Qwen3-ASR-1.7B"
+    asr_aligner_model: str = "Qwen/Qwen3-ForcedAligner-0.6B"
     asr_device: str = "cpu"
-    asr_compute_type: str = "int8"
+    asr_compute_type: str = "float32"
     vad_min_silence_ms: int = 500
     transcription_max_attempts: int = 3
     worker_enabled: bool = True

@@ -89,7 +89,7 @@ cd apps/server
 uv run python dev_local.py   # 监听 127.0.0.1:8000，token=dev-token
 ```
 
-不依赖 PostgreSQL / Qdrant / Neo4j / MinIO，ASR 仍用本地 faster-whisper 模型，
+不依赖 PostgreSQL / Qdrant / Neo4j / MinIO，ASR 使用本地 Qwen3-ASR-1.7B，时间戳由 Qwen3-ForcedAligner-0.6B 提供，
 但数据在进程退出后丢失，仅适合快速看效果。
 
 服务起来后，直接用浏览器打开下面任一页面（页面通过 CORS 直连 8000 端口）：

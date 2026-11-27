@@ -71,21 +71,24 @@ uv run python dev_local.py
 
 ### NVIDIA GPU 转写（Windows）
 
-默认仍为 CPU / int8。正式入口、内存入口和持久化入口均读取 `ASR_DEVICE` 与
-`ASR_COMPUTE_TYPE`。Windows 可用可选依赖提供 CUDA 12 cuBLAS 与 cuDNN 9 DLL，
-无需修改系统 PATH，但需要兼容的 NVIDIA 驱动：
+正式 STT 为 `Qwen/Qwen3-ASR-1.7B`，默认 CPU / float32；GPU 推荐 float16。
+时间戳由 `Qwen/Qwen3-ForcedAligner-0.6B` 在 CPU 上计算，给 ASR 预留显存。
+三个入口均读取 `ASR_MODEL`、`ASR_ALIGNER_MODEL`、`ASR_DEVICE`、`ASR_COMPUTE_TYPE`。
+PyTorch 2.9.1 CUDA 12.8 通过独立索引锁定（使用可访问的 SJTU 第三方镜像），需要兼容的 NVIDIA 驱动：
 
 ```powershell
-uv sync --frozen --extra dev --extra gpu
-$env:ASR_DEVICE = "cuda"
+uv sync --frozen --extra dev
+$env:ASR_DEVICE = "cuda:0"
 $env:ASR_COMPUTE_TYPE = "float16"
-uv run --extra gpu python dev_pg.py
-# 内存演示也可用：uv run --extra gpu python dev_local.py
+uv run python dev_pg.py
+# 内存演示也可用：uv run python dev_local.py
 ```
 
 也可在本目录未提交的 `.env` 中保存 `ASR_DEVICE=cuda`、`ASR_COMPUTE_TYPE=float16`，
-重启服务生效。运行 `uv sync` 时继续带上 `--extra gpu`，避免移除可选运行库。
-6 GB 显存建议先使用默认 `small` 模型。GPU 加速仅针对 ASR，不代表检索向量模型或 VAD 也使用 GPU。
+重启服务生效。首次运行需要下载 ASR 与强制对齐两个模型，也可通过模型配置指定本地目录。
+原 `small` 等 Whisper 模型名称及 `int8` 配置不适用于 Qwen，需移除旧覆盖值。
+Whisper 仅保留为实验基线；`--extra gpu` 的 CUDA DLL 仅供该基线使用，Qwen 不依赖此 extra。
+GPU 加速仅针对 ASR，不代表检索向量模型、VAD 或强制对齐也使用 GPU。
 CUDA 初始化或推理失败会保留错误，不会静默切回 CPU。
 
 ### 转写中断恢复

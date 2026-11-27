@@ -38,7 +38,7 @@ from qarecorder.repositories import (
 )
 from qarecorder.retrieval import FastEmbedEmbedder, InMemoryVectorIndex, SearchService
 from qarecorder.storage import InMemoryStore
-from qarecorder.transcribe import FasterWhisperAsr
+from qarecorder.transcribe import Qwen3Asr
 from qarecorder.worker import TranscriptionWorker
 
 HOST = "127.0.0.1"
@@ -78,8 +78,9 @@ def build_app() -> tuple[Any, list[BackgroundWorker]]:
         stt_repo=stt_repo,
         jobs=InMemoryTranscriptionJobRepo(),
         store=store,
-        asr=FasterWhisperAsr(
+        asr=Qwen3Asr(
             settings.asr_model,
+            aligner_name=settings.asr_aligner_model,
             device=settings.asr_device,
             compute_type=settings.asr_compute_type,
         ),

@@ -64,7 +64,7 @@ from .retrieval import (
     SearchService,
 )
 from .storage import AudioStore, S3Store
-from .transcribe import Asr, FasterWhisperAsr
+from .transcribe import Asr, Qwen3Asr
 from .worker import TranscriptionWorker
 
 openapi_tags = [
@@ -159,8 +159,9 @@ def _build_real_resources(settings: Settings, pool: asyncpg.Pool, s3: S3Store) -
         stt_repo=stt_repo,
         jobs=PgTranscriptionJobRepo(pool),
         store=s3,
-        asr=FasterWhisperAsr(
+        asr=Qwen3Asr(
             settings.asr_model,
+            aligner_name=settings.asr_aligner_model,
             device=settings.asr_device,
             compute_type=settings.asr_compute_type,
         ),

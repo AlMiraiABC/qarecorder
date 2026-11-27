@@ -1,7 +1,7 @@
 """语音识别。
 
-两种实现：
-- FasterWhisperAsr：生产用，本地模型，返回词级时间戳后再切句
+基线与测试实现（正式 Qwen3-ASR 见 qwen.py）：
+- FasterWhisperAsr：Whisper 对比基线，返回词级时间戳后再切句
 - FakeAsr：测试用，按片段时长造结果，不加载模型
 
 约定：输入是单个 VAD 段（16kHz float32 mono），输出时间戳相对该段起点。

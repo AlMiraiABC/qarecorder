@@ -8,12 +8,14 @@ from .pipeline import (
     transcribe_pcm,
     transcribe_stream,
 )
+from .qwen import Qwen3Asr
 from .split import Utterance, Word, split_sentences
 
 __all__ = [
     "Asr",
     "FakeAsr",
     "FasterWhisperAsr",
+    "Qwen3Asr",
     "SttDraft",
     "Utterance",
     "Word",
