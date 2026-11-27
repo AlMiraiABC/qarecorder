@@ -9,6 +9,17 @@ def _w(start: int, end: int, text: str) -> Word:
     return Word(start_ms=start, end_ms=end, text=text)
 
 
+def test_same_start_aligned_sentences_are_merged_without_losing_text() -> None:
+    result = split_sentences([
+        _w(100, 100, "嗯。"), _w(100, 100, "好！"),
+        _w(100, 400, "继续。"), _w(500, 800, "下一句。"),
+    ])
+    assert result == [
+        Utterance(start_ms=100, end_ms=400, text="嗯。好！继续。"),
+        Utterance(start_ms=500, end_ms=800, text="下一句。"),
+    ]
+
+
 def test_empty_returns_empty() -> None:
     assert split_sentences([]) == []
 

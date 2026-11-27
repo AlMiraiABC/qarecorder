@@ -69,5 +69,12 @@ def split_sentences(words: list[Word]) -> list[Utterance]:
             continue
         start = max(0, group[0].start_ms)
         end = max(start, group[-1].end_ms)
-        out.append(Utterance(start_ms=start, end_ms=end, text=text))
+        if out and out[-1].start_ms == start:
+            # 强制对齐可将相邻短句映射到同一帧；合并文本，不能伪造偏移或丢句。
+            previous = out[-1]
+            out[-1] = Utterance(
+                start_ms=start, end_ms=max(previous.end_ms, end), text=previous.text + text
+            )
+        else:
+            out.append(Utterance(start_ms=start, end_ms=end, text=text))
     return out
