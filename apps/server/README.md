@@ -86,8 +86,7 @@ uv run python dev_pg.py
 
 也可在本目录未提交的 `.env` 中保存 `ASR_DEVICE=cuda`、`ASR_COMPUTE_TYPE=float16`，
 重启服务生效。首次运行需要下载 ASR 与强制对齐两个模型，也可通过模型配置指定本地目录。
-原 `small` 等 Whisper 模型名称及 `int8` 配置不适用于 Qwen，需移除旧覆盖值。
-Whisper 仅保留为实验基线；`--extra gpu` 的 CUDA DLL 仅供该基线使用，Qwen 不依赖此 extra。
+模型配置应使用 Qwen 模型 ID 或本地目录；计算类型使用适配设备的 `float32` / `float16`。
 GPU 加速仅针对 ASR，不代表检索向量模型、VAD 或强制对齐也使用 GPU。
 CUDA 初始化或推理失败会保留错误，不会静默切回 CPU。
 

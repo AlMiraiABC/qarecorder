@@ -14,7 +14,7 @@
 
 ## 环境准备
 
-脚本只用标准库，`evaluate.py` 和 `mock` 后端零依赖可直接运行。运行真实模型需要 Python 3.10+ 和 uv：
+`evaluate.py` 和 `mock` 后端只用标准库，零依赖可直接运行。实验后端保留 `mock` 和 `openai`；调用自建 OpenAI 兼容服务需要安装 `openai` extra。环境需要 Python 3.10+ 和 uv：
 
 ```bash
 uv --version
@@ -92,46 +92,7 @@ uv run python build_tts_sample.py --indir tts-parts \
 
 `startMs` / `endMs` 由各句实际时长累加得出，无需人工打轴。
 
-## 已跑通的结论（合成语音，仅证明管线可用）
-
-在 TTS 合成的 32 秒中文对话上，用 `faster-whisper small / int8 / CPU`：
-
-| 指标 | 实测 | 目标 |
-| --- | --- | --- |
-| CER | 3.1% | ≤ 15% |
-| 边界误差 P90 | 95ms | ≤ 200ms |
-| 覆盖完整性 | 100% | ≥ 95% |
-| 漏检 / 误检 | 0 / 0 | — |
-
-**这些数字不能用于产品决策**：合成语音没有口音、没有背景噪声、没有抢话和重叠。真实会议室录音的 CER 通常高一个数量级。它只证明一件事——代码链路是对的。
-
-## 踩过的坑
-
-| 现象 | 原因 | 处理 |
-| --- | --- | --- |
-| `TypeError: open() got an unexpected keyword argument 'metadata_errors'` | faster-whisper 1.2.x 与 av≥16 不兼容 | 本实验目录锁 `av==12.3.0`。服务端（`apps/server`）放宽到 `av>=12,<16`，实测取到 15.1.0 可用（317 个测试 + 17 分钟真实录音），上界 `<16` 才是关键约束 |
-| 32 秒音频只返回 1 个 segment | 模型 segment 粒度不是句级，连续语流会合并 | 用 `word_timestamps=True`，再按标点与停顿切句 |
-| 切句后边界误差 865ms | 把中文逗号当句末标点，且停顿阈值 0.3s 太短（句内逗号停顿可达 600ms） | 只按 `。！？；` 切，停顿阈值提到 0.8s |
-| uv 同步依赖卡住 | 默认 PyPI 在国内慢 | 配置 uv 使用可访问的 Python 包索引 |
-| 模型下载慢 | HuggingFace 直连慢 | 设 `HF_ENDPOINT=https://hf-mirror.com` |
-
 ## 跑真实模型
-
-### 本地 faster-whisper（推荐，CPU 可跑）
-
-```bash
-uv sync --extra asr
-
-uv run python transcribe.py --backend faster-whisper --audio meeting.wav \
-  --model large-v3 --device cpu --compute-type int8 \
-  --out out/fw-large-v3.json
-
-uv run python evaluate.py --golden golden.jsonl --pred out/fw-large-v3.json
-```
-
-首次会下载模型。CPU 上 `large-v3` 大约 1 分钟处理 1 分钟音频，`medium` 更快但更不准；建议两个都跑，看性价比。
-
-已开启 `vad_filter`，参数与 [M1](../../docs/plan/M1.md) 对齐（最小静音 300ms、padding 200ms）。
 
 ### 自建 OpenAI 兼容服务（如 vLLM 部署的 Qwen3-ASR）
 
@@ -144,13 +105,16 @@ uv run python transcribe.py --backend openai --audio meeting.wav \
   --out out/qwen3-asr.json
 ```
 
+`openai` 后端的 `--model` 为必填项，填写服务实际提供的模型名，不使用默认模型。
 按 `--chunk-seconds` 切块上传，时间戳会按块偏移累加还原。
 
 ### 多模型对比
 
+通过自建兼容服务指定不同模型，分别生成候选预测文件后，在同一份独立标注上比较：
+
 ```bash
 uv run python evaluate.py --golden golden.jsonl \
-  --pred out/fw-medium.json out/fw-large-v3.json out/qwen3-asr.json \
+  --pred out/qwen3-asr.json out/qwen3-asr-candidate.json \
   --json-out out/compare.json
 ```
 

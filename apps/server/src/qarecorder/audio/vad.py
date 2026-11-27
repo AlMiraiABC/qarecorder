@@ -1,7 +1,7 @@
 """人声检测。
 
 两种实现：
-- SileroVad：生产用，复用 faster-whisper 内置的 Silero ONNX 实现，不需要额外模型
+- SileroVad：生产用，使用 silero-vad 包自带的 ONNX 模型
 - EnergyVad：基于帧能量的降级实现，也给测试用
 
 两者都只输出「像人声」的区间，碎片整理交给 segment.normalize_spans。
@@ -50,24 +50,34 @@ class EnergyVad:
 
 
 class SileroVad:
-    """复用 faster-whisper 内置的 Silero 实现，避免再引一份模型依赖。"""
+    """使用独立 Silero ONNX 模型，首次检测时加载并复用。"""
 
     def __init__(self, *, threshold: float = 0.5, min_silence_ms: int = 500) -> None:
         self.threshold = threshold
         self.min_silence_ms = min_silence_ms
+        self._model: object | None = None
 
     def detect(self, pcm: np.ndarray, sample_rate: int) -> list[SpeechSpan]:
         if sample_rate != 16_000:
             raise ValueError("Silero VAD 只接受 16kHz 输入，请先经 decode_to_pcm")
 
-        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        if pcm.size == 0:
+            return []
 
-        options = VadOptions(
+        from silero_vad import get_speech_timestamps, load_silero_vad
+
+        if self._model is None:
+            self._model = load_silero_vad(onnx=True)
+        stamps = get_speech_timestamps(
+            np.asarray(pcm, dtype=np.float32),
+            self._model,
+            sampling_rate=sample_rate,
             threshold=self.threshold,
+            min_speech_duration_ms=0,
             min_silence_duration_ms=self.min_silence_ms,
             speech_pad_ms=0,  # padding 统一在 normalize_spans 里加
+            return_seconds=False,
         )
-        stamps = get_speech_timestamps(np.asarray(pcm, dtype=np.float32), options)
         return [
             SpeechSpan(
                 start_ms=round(s["start"] / sample_rate * 1000),

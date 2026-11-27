@@ -63,8 +63,6 @@ def test_normalize_after_energy_vad_produces_usable_segments() -> None:
 
 
 def test_silero_requires_16k() -> None:
-    pytest.importorskip("faster_whisper")
-
     from qarecorder.audio import SileroVad
 
     with pytest.raises(ValueError, match="16kHz"):
@@ -73,7 +71,6 @@ def test_silero_requires_16k() -> None:
 
 def test_silero_runs_on_16k_input() -> None:
     """纯音不一定被判为语音，这里只验证调用链通、返回结构正确。"""
-    pytest.importorskip("faster_whisper")
 
     from qarecorder.audio import SileroVad
 
@@ -81,6 +78,47 @@ def test_silero_runs_on_16k_input() -> None:
 
     assert isinstance(spans, list)
     assert all(isinstance(s, SpeechSpan) and s.end_ms >= s.start_ms for s in spans)
+
+
+def test_silero_empty_input_does_not_load_model() -> None:
+    from qarecorder.audio import SileroVad
+
+    vad = SileroVad()
+    assert vad.detect(np.array([], dtype=np.float32), SR) == []
+    assert vad._model is None
+
+
+def test_silero_preserves_options_offsets_and_reuses_model(monkeypatch) -> None:
+    from unittest.mock import Mock
+
+    import silero_vad
+
+    from qarecorder.audio import SileroVad
+
+    model = object()
+    load = Mock(return_value=model)
+    detect = Mock(return_value=[{"start": 1600, "end": 9600}])
+    monkeypatch.setattr(silero_vad, "load_silero_vad", load)
+    monkeypatch.setattr(silero_vad, "get_speech_timestamps", detect)
+    vad = SileroVad(threshold=0.7, min_silence_ms=300)
+    pcm = _tone(1.0).astype(np.float64)
+
+    for _ in range(2):
+        assert vad.detect(pcm, SR) == [SpeechSpan(100, 600)]
+
+    load.assert_called_once_with(onnx=True)
+    assert detect.call_count == 2
+    args, kwargs = detect.call_args
+    np.testing.assert_array_equal(args[0], pcm.astype(np.float32))
+    assert args[1] is model
+    assert kwargs == {
+        "sampling_rate": SR,
+        "threshold": 0.7,
+        "min_speech_duration_ms": 0,
+        "min_silence_duration_ms": 300,
+        "speech_pad_ms": 0,
+        "return_seconds": False,
+    }
 
 
 def test_mask_to_spans_covers_open_tail() -> None:

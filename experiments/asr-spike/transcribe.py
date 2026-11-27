@@ -2,9 +2,8 @@
 """ASR Spike：音频 → 人声段 → 带时间戳的文本。
 
 刻意写成一个一次性脚本而非产品代码：只负责产出可评测的数据，不追求工程性。
-三种后端：
+两种后端：
   mock           读 golden.jsonl 造出带误差的预测，零依赖，用于验证评测链路
-  faster-whisper 本地模型，CPU 可跑
   openai         OpenAI 兼容接口（如 vLLM 部署的 Qwen3-ASR），需自备服务
 
 用法见 README.md。
@@ -115,79 +114,6 @@ def corrupt_text(text: str, cer: float, rng: random.Random) -> str:
     return "".join(chars)
 
 
-# ------------------------------------------------------- faster-whisper
-
-# 只在句末标点处切句。逗号、顿号不算：中文口语里逗号极密集，
-# 按它切会把「可以，不过得先确认预算范围」拆成两段，导致后续全部错位。
-SENTENCE_END = set("。！？；…!?;")
-# 停顿阈值取 0.8s：实测句内逗号处的停顿可达 600ms，用 0.3s 会把一句话切碎。
-# 这个值只在模型不输出标点时起作用。
-PAUSE_SPLIT_SEC = 0.8
-
-
-def split_sentences(words: list) -> list[list]:
-    """按标点和停顿把词序列切成句。
-
-    ASR 的 segment 粒度不是句级：连续语流会被合成一大段。评测与 stt_text 都要求
-    按句对齐，所以必须在这里切。
-    """
-    sentences: list[list] = []
-    current: list = []
-    for idx, w in enumerate(words):
-        current.append(w)
-        token = (w.word or "").strip()
-        ends_with_punct = bool(token) and token[-1] in SENTENCE_END
-        next_gap = (words[idx + 1].start - w.end) if idx + 1 < len(words) else float("inf")
-        if ends_with_punct or next_gap >= PAUSE_SPLIT_SEC:
-            sentences.append(current)
-            current = []
-    if current:
-        sentences.append(current)
-    return sentences
-
-
-def run_faster_whisper(args) -> dict:
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError:
-        sys.exit("缺少依赖：pip install faster-whisper\n或改用 --backend mock 验证评测链路。")
-
-    model = WhisperModel(args.model, device=args.device, compute_type=args.compute_type)
-    segments_iter, info = model.transcribe(
-        args.audio,
-        language=args.language,
-        vad_filter=True,
-        word_timestamps=True,
-        vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 200},
-    )
-
-    words = []
-    for s in segments_iter:
-        words.extend(s.words or [])
-
-    segments = []
-    for sentence in split_sentences(words):
-        text = "".join((w.word or "") for w in sentence).strip()
-        if not text:
-            continue
-        segments.append(
-            {
-                "startMs": int(round(sentence[0].start * 1000)),
-                "endMs": int(round(sentence[-1].end * 1000)),
-                "text": text,
-                "speakerLabel": None,
-            }
-        )
-
-    return {
-        "audio": str(args.audio),
-        "backend": "faster-whisper",
-        "model": args.model,
-        "durationSec": round(getattr(info, "duration", 0.0), 2),
-        "segments": segments,
-    }
-
-
 # --------------------------------------------------------------- openai
 
 def run_openai(args) -> dict:
@@ -255,13 +181,13 @@ def run_openai(args) -> dict:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="ASR spike: audio -> timestamped segments")
-    p.add_argument("--backend", choices=["mock", "faster-whisper", "openai"], default="mock")
+    p.add_argument("--backend", choices=["mock", "openai"], default="mock")
     p.add_argument("--audio", type=Path, help="输入音频，mock 后端不需要")
     p.add_argument("--out", type=Path, required=True, help="输出预测 JSON")
 
     # 通用
     p.add_argument("--language", default="zh")
-    p.add_argument("--model", default="large-v3")
+    p.add_argument("--model", help="Model name on the OpenAI-compatible server")
 
     # mock
     p.add_argument("--golden", type=Path, help="mock 后端读取的标注文件")
@@ -271,10 +197,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mock-drop-rate", type=float, default=0.03, help="漏检比例")
     p.add_argument("--mock-false-positives", type=int, default=2, help="插入的误检条数")
     p.add_argument("--seed", type=int, default=42)
-
-    # faster-whisper
-    p.add_argument("--device", default="cpu")
-    p.add_argument("--compute-type", default="int8")
 
     # openai
     p.add_argument("--api-base", default="http://localhost:8000/v1")
@@ -292,13 +214,11 @@ def main() -> int:
         if not args.golden:
             sys.exit("mock 后端需要 --golden 指向标注文件")
         result = run_mock(args)
-    elif args.backend == "faster-whisper":
-        if not args.audio:
-            sys.exit("需要 --audio")
-        result = run_faster_whisper(args)
     else:
         if not args.audio:
             sys.exit("需要 --audio")
+        if not args.model:
+            sys.exit("openai backend requires --model")
         result = run_openai(args)
 
     write_prediction(args.out, result)

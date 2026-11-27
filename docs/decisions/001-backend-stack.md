@@ -19,7 +19,7 @@
 
 **1. ASR 一定是 Python**
 
-faster-whisper / Qwen3-ASR / Silero VAD / ECAPA-TDNN 这些只有 Python 生态，没有第二选择。这一块不需要讨论。
+项目选用 Qwen3-ASR、Silero VAD 与 ECAPA-TDNN 的 Python 生态实现，媒体处理以 Python 为基础。
 
 **2. PC 端是 Web，一定有 TypeScript**
 
@@ -100,7 +100,7 @@ faster-whisper / Qwen3-ASR / Silero VAD / ECAPA-TDNN 这些只有 Python 生态�
   FastAPI 主服务
     ├── HTTP / SSE
     ├── 任务表消费者（asyncio + 数据库轮询）
-    └── 内嵌 STT 调用（同进程 import faster_whisper）
+    └── 内嵌 STT 调用（同进程调用 Qwen3-ASR 与强制对齐）
 
 阶段二（M4 之后）：拆出 STT
   FastAPI 主服务  ←→  STT worker（可独立扩容、可上 GPU）

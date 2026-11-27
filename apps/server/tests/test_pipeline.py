@@ -145,14 +145,6 @@ def test_draft_ordering_follows_segments(sample_rate: int) -> None:
     assert starts == sorted(starts)
 
 
-def test_faster_whisper_rejects_non_16k() -> None:
-    pytest.importorskip("faster_whisper")
-    from qarecorder.transcribe import FasterWhisperAsr
-
-    with pytest.raises(ValueError, match="16kHz"):
-        FasterWhisperAsr().transcribe(_pcm(0.5), 8_000)
-
-
 # ---------------------------------------------------------------- 流式转写
 
 

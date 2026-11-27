@@ -13,12 +13,8 @@ dependencies = [
   "httpx>=0.27",
   "structlog>=24.4",
   "numpy>=1.26",
-  # 上界不能放开：faster-whisper 1.2.x 与 av>=16 不兼容
-  # （TypeError: open() got an unexpected keyword argument 'metadata_errors'）。
-  # 区间内取到 15.1.0，已用 317 个测试与 17 分钟真实录音验证可用。
   "av>=12,<16",
-  # Silero VAD 复用 faster-whisper；Whisper 识别仅保留为对比基线
-  "faster-whisper>=1.1",
+  "silero-vad>=6.2,<7",
   "qwen-asr>=0.0.6,<0.1",
   "torch==2.9.1",
   # 文本向量化（M3 检索）：onnxruntime 后端，不引入 torch
@@ -29,10 +25,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gpu = [
-  "nvidia-cublas-cu12>=12,<=12.9.2.10; sys_platform == 'win32'",
-  "nvidia-cudnn-cu12>=9,<10; sys_platform == 'win32'",
-]
 dev = [
   "pytest>=8.3",
   "pytest-asyncio>=0.24",
@@ -82,7 +74,7 @@ module = [
   "asyncpg.*",
   "boto3.*",
   "botocore.*",
-  "faster_whisper.*",
+  "silero_vad.*",
   "fastembed.*",
   "qwen_asr.*",
 ]
