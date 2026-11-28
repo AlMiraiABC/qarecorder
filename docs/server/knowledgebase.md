@@ -107,14 +107,15 @@ score' = score × (α + (1 − α) × exp(−Δt / τ))
 | 环节 | 状态 |
 | --- | --- |
 | 文本 embedding | 已实现（fastembed onnx，无需 torch） |
-| 向量召回 + 时间衰减 | 已实现（内存索引；Qdrant 待 Docker） |
+| 向量召回 + 时间衰减 | 已有内存与 Qdrant 索引实现，正式入口可配置 Qdrant；真实服务联调与验收仍需记录 |
 | 精确召回（术语字面匹配） | 已实现：问句里出现的用户术语 → `ILIKE` 命中，与向量分融合 |
 | 查询改写 · 时间意图 | 已实现：中文相对时间词解析成用户时区的自然日/周/月区间 |
 | 查询改写 · 指代补全与术语归一 | 未实现（需要会话历史与术语别名，目前 `terminology` 只有标准词） |
-| 图召回、rerank | 未实现 |
+| 事实抽取与图召回 | 未实现，Neo4j 初始化不等于业务链路已接通 |
+| rerank | 已有接口与词面重排，正式入口使用 `LexicalReranker`；模型级 cross-encoder 未实现 |
 | 引用强制生成 | 已实现两条路径：有 LLM 时用 `OpenAICompatGenerator`（结构化 JSON + 引用校验），没 LLM 时用 `ExtractiveGenerator` 返回片段列表。两者校验失败都放弃生成，绝不输出无引用答案 |
 
-入口：`POST /v1/search`，见 [api/search.py](../../apps/server/src/qarecorder/api/search.py)。
+检索入口：`POST /v1/search`，见 [api/search.py](../../apps/server/src/qarecorder/api/search.py)。答案生成与引用校验在聊天接口中执行，见 [api/chat.py](../../apps/server/src/qarecorder/api/chat.py)。正式入口按配置选择 LLM 或抽取式生成器，两个开发入口使用抽取式生成器；真实模型质量尚待验收。完整检索故障降级链与孤儿数据对账仍未完成。
 术语表：`/v1/terminology`，见 [api/terminology.py](../../apps/server/src/qarecorder/api/terminology.py)。
 
 两条与"分数"有关的约定，容易被误读：
