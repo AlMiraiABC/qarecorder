@@ -22,20 +22,19 @@ QARecorder 是智能自动语音记录工具，主要链路为录音、转写、
 
 - Python 服务端要求 Python 3.11 或更高版本。依赖和开发工具定义在 `apps/server/pyproject.toml`，使用 **uv** 管理 Python 环境和依赖。
 - ASR 实验与 Qdrant 初始化脚本也分别在 `experiments/asr-spike/`、`infra/` 使用 `pyproject.toml` 和 `uv.lock` 管理依赖。
-- 根目录 Node.js 工具链要求 Node.js 20 或更高版本。使用 **Bun** 安装依赖并运行 `package.json` 中的脚本；`bun.lock` 是唯一锁文件，`package-lock.json` 已移除，不要再引入。
+- Python 环境与脚本统一使用 **uv**。Node.js / Bun 工具链与 TypeScript 类型生成已移除，OpenAPI 从 FastAPI 路由和模型直接生成。
 - 三个 Python 包各有自己的 `pyproject.toml` 与 `uv.lock`（`apps/server/`、`experiments/asr-spike/`、`infra/`）。改动某处依赖后必须在对应目录重新 `uv lock`，否则 `uv sync --frozen` 会失败。
-- 不要手工编辑 `bun.lock` 或任一 `uv.lock`：它们只能由 `bun install` / `uv lock` 生成。CI 用 `bun install --frozen-lockfile` 与 `uv sync --frozen` 校验一致性。
+- 不要手工编辑任一 `uv.lock`，它们只能由 `uv lock` 生成。CI 用 `uv sync --frozen` 校验一致性。
 - Docker Compose 用于启动完整的本地依赖服务。服务端另有纯内存演示模式，不需要 Docker、PostgreSQL、Qdrant、Neo4j 或 MinIO。
 
 ## 安装与运行
 
-### Node.js 工具
+### OpenAPI 文档与基础设施工具
 
 在仓库根目录执行：
 
 ```bash
-bun install
-bun run gen:client
+uv run --frozen --extra dev --directory apps/server python export_openapi.py
 ```
 
 常用脚本如下：
@@ -43,9 +42,9 @@ bun run gen:client
 | 命令 | 作用 | 前置条件 |
 | --- | --- | --- |
 | `uv run --frozen --directory infra python -m unittest discover -s scripts -p "test_*.py" -v` | 基础设施工具单元测试 | 不需要 Docker 或外部服务 |
-| `bun run migrate` | 按序应用数据库迁移 | 需要配置并运行目标数据库 |
-| `bun run smoke` | 检查服务连通性、迁移状态和数据服务 | 需要完整本地依赖服务 |
-| `bun run gen:client` | 从 OpenAPI 生成 `api/generated/` 中的 TypeScript 类型 | 修改契约后执行 |
+| `uv run --frozen --directory infra python scripts/migrate.py` | 按序应用数据库迁移 | 需要配置并运行目标数据库 |
+| `uv run --frozen --directory infra python scripts/smoke.py` | 检查服务连通性、迁移状态和数据服务 | 需要完整本地依赖服务 |
+| `uv run --frozen --extra dev --directory apps/server python export_openapi.py` | 从服务端导出 OpenAPI YAML | 修改路由和模型后执行 |
 
 ### Python 服务端（本地内存模式）
 
@@ -66,8 +65,8 @@ uv run python dev_local.py
 
 1. 先查看目标代码、相关测试，以及 `docs/`、`api/` 中对应的设计或契约；确认功能当前的实现状态。
 2. 查找并沿用现有模块边界、命名、错误处理和测试模式。优先做满足需求的最小改动，不顺手重构无关代码。
-3. API 变更以 `api/openapi.yaml` 为契约来源；若契约变化，检查并重新生成对应客户端类型，不要手工制造与契约不一致的生成文件。
-4. 为行为变更补充针对性测试。先运行覆盖改动的最小检查；服务端测试从 `apps/server/` 执行 `uv run pytest`，Python 静态检查可用 `uv run ruff check .` 和 `uv run mypy src`。涉及契约时运行 `bun run gen:client` 并检查生成物；涉及基础设施工具时运行上表的 uv 单元测试。迁移执行与冒烟检查使用 `uv run --frozen --directory infra python scripts/migrate.py` / `scripts/smoke.py`，仅在确认目标数据库后执行。OpenAPI / SQL 静态校验脚本已移除。
+3. API 采用代码优先：服务端路由和模型是唯一来源。修改后执行 OpenAPI 导出命令并提交 `api/openapi.yaml`，不要手工编辑生成文件。不再维护预生成的 TypeScript 类型。
+4. 为行为变更补充针对性测试。先运行覆盖改动的最小检查；服务端测试从 `apps/server/` 执行 `uv run pytest`，Python 静态检查可用 `uv run ruff check .` 和 `uv run mypy src`。涉及 API 时导出 OpenAPI 并运行 `tests/test_contract.py`；涉及基础设施工具时运行上表的 uv 单元测试。迁移执行与冒烟检查使用 `uv run --frozen --directory infra python scripts/migrate.py` / `scripts/smoke.py`，仅在确认目标数据库后执行。OpenAPI / SQL 静态校验脚本已移除。
 5. 报告实际修改内容和实际运行过的验证；若测试未运行或因环境受阻，明确说明原因，不要声称验证通过。
 6. **Git 提交由 Agent 主动完成**：每完成一个可验证的功能点（测试通过、lint 与类型检查干净），自行 `git add` 并提交，不需要等待用户指令。约定：
    - 一个提交只做一件事，提交信息说明**为什么**改，而不只是改了什么
@@ -102,4 +101,4 @@ uv run python dev_local.py
 - [docs/privacy.md](docs/privacy.md)：隐私、用户控制权及相关实现状态
 - [api/openapi.yaml](api/openapi.yaml)：API 契约
 - [apps/server/pyproject.toml](apps/server/pyproject.toml)：Python 版本、依赖和工具配置
-- [package.json](package.json)：Node.js 版本要求及可用脚本
+- [apps/server/export_openapi.py](apps/server/export_openapi.py)：从 FastAPI 导出 OpenAPI 文档

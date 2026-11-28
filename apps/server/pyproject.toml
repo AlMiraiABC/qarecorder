@@ -30,6 +30,8 @@ dev = [
   "pytest-asyncio>=0.24",
   "ruff>=0.7",
   "mypy>=1.13",
+  "pyyaml>=6.0",
+  "types-PyYAML>=6.0",
   # 集成测试：不依赖 Docker
   "moto[server]>=5.0",
   "pgserver>=0.1.4",

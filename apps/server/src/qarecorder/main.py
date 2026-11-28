@@ -1,6 +1,6 @@
 """应用入口。
 
-    uvicorn qarecorder.main:app --reload
+uvicorn qarecorder.main:app --reload
 """
 
 from __future__ import annotations
@@ -284,7 +284,7 @@ def create_app(settings: Settings | None = None, *, resources: Resources | None 
     app = FastAPI(
         title="QARecorder API",
         version="0.1.0",
-        description="契约见 api/openapi.yaml，实现按 docs/plan 分期落地。",
+        description="从服务端路由与模型生成 OpenAPI；实现状态见 docs/plan。",
         openapi_tags=openapi_tags,
         lifespan=lifespan,
     )

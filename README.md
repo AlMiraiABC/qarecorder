@@ -11,7 +11,7 @@
 | [docs/](docs/) | 需求、架构、数据库、隐私与各里程碑实施计划 |
 | [apps/server/](apps/server/) | 服务端（FastAPI），含不依赖 Docker 的本地演示入口 |
 | [infra/](infra/) | 本地开发环境、数据库迁移、Qdrant / Neo4j 初始化 |
-| [api/](api/) | OpenAPI 契约、[客户端接入指南](api/CLIENT.md)、生成的 TS 类型 |
+| [api/](api/) | FastAPI 生成的 OpenAPI 文档、[客户端接入指南](api/CLIENT.md) |
 | [infra/scripts/](infra/scripts/) | Python 迁移执行、初始化、冒烟检查（uv 管理） |
 | [tools/](tools/) | 单文件 HTML 页面，浏览器直接打开（见下方「本地试用」） |
 | [experiments/](experiments/) | 一次性技术验证，不进入产品代码 |
@@ -21,7 +21,7 @@
 
 ## 快速开始
 
-需要 Docker Desktop、Node.js 20+、[Bun](https://bun.sh/) 与 [uv](https://docs.astral.sh/uv/)。
+需要 Docker Desktop 与 [uv](https://docs.astral.sh/uv/)，不需要 Node.js / Bun。
 
 ```bash
 # 1. 启动四服务
@@ -29,9 +29,8 @@ cd infra
 cp .env.example .env
 docker compose up -d
 
-# 2. 安装工具链
+# 2. 返回仓库根目录
 cd ..
-bun install
 
 # 3. 安装基础设施工具并应用数据库迁移
 uv sync --frozen --directory infra
@@ -57,9 +56,11 @@ uv run --frozen --directory infra python scripts/smoke.py
 | `uv run --frozen --directory infra python scripts/migrate.py` | 按序应用 `infra/migrations`，幂等，每份迁移与执行记录原子提交 |
 | `uv run --frozen --directory infra python scripts/smoke.py` | 检查四服务连通性、全部迁移状态、Qdrant 集合、级联删除语义 |
 | `uv run --frozen --directory infra python -m unittest discover -s scripts -p "test_*.py" -v` | 基础设施工具隔离单元测试，无需外部服务 |
-| `bun run gen:client` | 从 OpenAPI 生成 TS 类型到 `api/generated/`；CI 会校验生成物与契约同步 |
+| `uv run --frozen --extra dev --directory apps/server python export_openapi.py` | 从 FastAPI 路由和模型导出 `api/openapi.yaml`，无需启动外部服务 |
 
-`bun run migrate` / `bun run smoke` 保留为上述 uv 命令的快捷入口。工具优先读取根目录 `.env`，不存在时读取 `infra/.env`，不覆盖进程环境变量。执行迁移或冒烟前请确认目标数据库；冒烟测试会消耗自增序列值，但不会保留测试记录。OpenAPI / SQL 静态校验脚本已移除；CI 保留客户端生成物同步检查和真实数据库迁移、冒烟验证。
+基础设施工具优先读取根目录 `.env`，不存在时读取 `infra/.env`，不覆盖进程环境变量。执行迁移或冒烟前请确认目标数据库；冒烟测试会消耗自增序列值，但不会保留测试记录。详细步骤见 [基础设施工具指南](infra/README.md)。
+
+API 采用代码优先：修改服务端路由和模型后重新导出 OpenAPI，不手工编辑生成文件。运行中的服务通过 `/openapi.json` 提供规范，`/docs` 提供 Swagger UI，`/redoc` 提供 ReDoc。CI 检查导出文件与实现是否同步；不再生成 TypeScript 类型。
 
 ## 本地试用（无需 Docker）
 
@@ -134,7 +135,7 @@ uv run python dev_local.py   # 监听 127.0.0.1:8000，token=dev-token
 
 | 里程碑 | 设计 | 代码 |
 | --- | --- | --- |
-| M0 工程基座 | 完成 | 完成：compose、10 份迁移、Qdrant/Neo4j 初始化、Python 基础设施工具、CI 三个 job；`tests/test_contract.py` 保证「契约里有的路由，实现必须有」 |
+| M0 工程基座 | 完成 | 完成：compose、10 份迁移、Qdrant/Neo4j 初始化、Python 基础设施工具、CI 三个 job；`tests/test_contract.py` 保证生成的 OpenAPI 与路由和模型完整同步 |
 | M1 转写闭环 | 完成 | 主体完成：分片上传、解码、VAD、切句、ASR、队列、回放、波形；长录音按窗口流式解码（内存不随录音时长增长）。**说话人标签未产出**（属 M2 diarization），评测待真实录音标注 |
 | M2 声纹 | 完成 | 部分实现：说话人 CRUD（含占位转正）、合并、声纹样本读写。声纹提取与聚类未开始 |
 | M3 知识库 | 完成 | 部分实现：向量+术语两路召回、时间衰减、中文时间意图、`/v1/search`；术语表与标签 CRUD、按标签定位到句。图召回、rerank 未做 |

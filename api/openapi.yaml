@@ -1,1596 +1,2128 @@
-openapi: 3.0.3
+# 自动生成：在 apps/server 执行 uv run python export_openapi.py，请勿手工编辑。
+openapi: 3.1.0
 info:
   title: QARecorder API
+  description: 从服务端路由与模型生成 OpenAPI；实现状态见 docs/plan。
   version: 0.1.0
-  description: |
-    M0 阶段固定契约，实现按 docs/plan/M0.md 的端点表分期落地。
-    约定：时间为 RFC 3339 UTC；错误为 application/problem+json；
-    分页用游标；所有查询强制按当前用户过滤。
-servers:
-  - url: http://localhost:8080
-    description: 本地开发
-security:
-  - bearerAuth: []
-tags:
-  - name: basic
-  - name: audio
-  - name: transcript
-  - name: speaker
-  - name: tag
-  - name: terminology
-  - name: search
-  - name: chat
-  - name: deletion
-  - name: export
-
 paths:
   /healthz:
     get:
-      operationId: getHealth
-      tags: [basic]
-      summary: 三库连通性汇总
-      security: []
+      tags:
+      - basic
+      summary: Healthz
+      operationId: healthz_healthz_get
       responses:
-        "200":
-          description: 各依赖健康状态
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
+                additionalProperties: true
                 type: object
-                required: [status, dependencies]
-                properties:
-                  status:
-                    type: string
-                    enum: [ok, degraded]
-                  dependencies:
-                    type: object
-                    additionalProperties:
-                      type: string
-                      enum: [ok, down]
-
+                title: Response Healthz Healthz Get
   /v1/me:
     get:
-      operationId: getMe
-      tags: [basic]
-      summary: 当前用户与配额
+      tags:
+      - basic
+      summary: Me
+      operationId: me_v1_me_get
       responses:
-        "200":
-          description: 用户信息
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Me"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-
-  /v1/audio-sources:
-    get:
-      operationId: listAudioSources
-      tags: [audio]
-      summary: 按时间范围分页列出音频源
-      parameters:
-        - $ref: "#/components/parameters/From"
-        - $ref: "#/components/parameters/To"
-        - $ref: "#/components/parameters/Cursor"
-        - $ref: "#/components/parameters/Limit"
-      responses:
-        "200":
-          description: 音频源分页
-          content:
-            application/json:
-              schema:
+                additionalProperties: true
                 type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/AudioSource"
-                  nextCursor:
-                    type: integer
-                    nullable: true
-        "401":
-          $ref: "#/components/responses/Unauthorized"
+                title: Response Me V1 Me Get
+  /v1/audio-sources:
     post:
-      operationId: createAudioSource
-      tags: [audio]
-      summary: 创建音频源元数据并申请上传地址
+      tags:
+      - audio
+      summary: Create Audio Source
+      operationId: create_audio_source_v1_audio_sources_post
       parameters:
-        - name: Idempotency-Key
-          in: header
-          required: false
-          schema:
-            type: string
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Idempotency-Key
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AudioSourceCreate"
+              $ref: '#/components/schemas/AudioSourceCreate'
       responses:
-        "201":
-          description: 创建成功
+        '201':
+          description: Successful Response
           content:
             application/json:
               schema:
-                type: object
-                required: [id, uploadUrl, partSize]
-                properties:
-                  id:
-                    type: integer
-                    format: int64
-                  uploadUrl:
-                    type: string
-                  partSize:
-                    type: integer
-                    format: int64
-                    description: 建议分片大小，字节
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-
-  /v1/audio-sources/{id}:
-    parameters:
-      - $ref: "#/components/parameters/Id"
-    get:
-      operationId: getAudioSource
-      tags: [audio]
-      summary: 音频源详情
-      responses:
-        "200":
-          description: 详情
+                $ref: '#/components/schemas/AudioSourceCreated'
+        '422':
+          description: Validation Error
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AudioSource"
-        "404":
-          $ref: "#/components/responses/NotFound"
-    delete:
-      operationId: deleteAudioSource
-      tags: [audio]
-      summary: 级联删除音频源、转写、向量点、图节点与对象存储文件
-      responses:
-        "204":
-          description: 已删除
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /v1/audio-sources/{id}/content:
-    parameters:
-      - $ref: "#/components/parameters/Id"
+                $ref: '#/components/schemas/HTTPValidationError'
     get:
-      operationId: getAudioSourceContent
-      tags: [audio]
-      summary: 下载音频内容，支持 HTTP Range
-      description: 客户端回放时按 offsetMs 定位，用 Range 请求目标区段即可，无需整文件下载。
+      tags:
+      - audio
+      summary: List Audio Sources
+      operationId: list_audio_sources_v1_audio_sources_get
       parameters:
-        - name: Range
-          in: header
-          required: false
-          schema:
-            type: string
-          example: bytes=0-1048575
-      responses:
-        "200":
-          description: 完整内容
-          content:
-            audio/ogg:
-              schema:
-                type: string
-                format: binary
-            audio/wav:
-              schema:
-                type: string
-                format: binary
-        "206":
-          description: 部分内容
-          headers:
-            Content-Range:
-              schema:
-                type: string
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /v1/audio-sources/{id}/waveform:
-    parameters:
-      - $ref: "#/components/parameters/Id"
-    get:
-      operationId: getWaveform
-      tags: [audio]
-      summary: 降采样波形包络
-      description: |
-        服务端解码后按固定分辨率缓存包络，不同 buckets 请求从缓存重采样，不重复解码。
-        peaks 与 rms 均已归一化到 0..1。
-      parameters:
-        - name: buckets
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 2000
-            default: 400
-      responses:
-        "200":
-          description: 波形包络
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Waveform"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          description: 音频尚未就绪
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/Problem"
-
-  /v1/audio-sources/{id}/parts:
-    parameters:
-      - $ref: "#/components/parameters/Id"
-    get:
-      operationId: listAudioParts
-      tags: [audio]
-      summary: 已接收的分片，用于断点续传
-      responses:
-        "200":
-          description: 分片列表，按序号升序
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [parts]
-                properties:
-                  parts:
-                    type: array
-                    items:
-                      type: object
-                      required: [n, size, etag]
-                      properties:
-                        n:
-                          type: integer
-                          minimum: 1
-                        size:
-                          type: integer
-                          format: int64
-                        etag:
-                          type: string
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /v1/audio-sources/{id}/parts/{n}:
-    parameters:
-      - $ref: "#/components/parameters/Id"
-      - name: n
-        in: path
-        required: true
-        description: 分片序号，从 1 开始
+      - name: from
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: From
+      - name: to
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: To
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
         schema:
           type: integer
+          maximum: 200
           minimum: 1
-    put:
-      operationId: uploadAudioPart
-      tags: [audio]
-      summary: 上传分片，同序号覆盖（幂等）
-      requestBody:
-        required: true
-        content:
-          application/octet-stream:
-            schema:
-              type: string
-              format: binary
+          default: 50
+          title: Limit
       responses:
-        "204":
-          description: 已接收
-        "400":
-          description: 分片为空或序号越界
+        '200':
+          description: Successful Response
           content:
-            application/problem+json:
+            application/json:
               schema:
-                $ref: "#/components/schemas/Problem"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          description: 音频源状态不允许上传
+                $ref: '#/components/schemas/AudioSourcePage'
+        '422':
+          description: Validation Error
           content:
-            application/problem+json:
+            application/json:
               schema:
-                $ref: "#/components/schemas/Problem"
-        "413":
-          description: 分片超过上限
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/audio-sources/{audio_id}:
+    get:
+      tags:
+      - audio
+      summary: Get Audio Source
+      operationId: get_audio_source_v1_audio_sources__audio_id__get
+      parameters:
+      - name: audio_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Audio Id
+      responses:
+        '200':
+          description: Successful Response
           content:
-            application/problem+json:
+            application/json:
               schema:
-                $ref: "#/components/schemas/Problem"
-
-  /v1/audio-sources/{id}/complete:
-    parameters:
-      - $ref: "#/components/parameters/Id"
+                $ref: '#/components/schemas/AudioSourceOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - audio
+      summary: Delete Audio Source
+      operationId: delete_audio_source_v1_audio_sources__audio_id__delete
+      parameters:
+      - name: audio_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Audio Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/audio-sources/{audio_id}/waveform:
+    get:
+      tags:
+      - audio
+      summary: Get Waveform
+      operationId: get_waveform_v1_audio_sources__audio_id__waveform_get
+      parameters:
+      - name: audio_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Audio Id
+      - name: buckets
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 2000
+          minimum: 1
+          default: 400
+          title: Buckets
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WaveformResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/audio-sources/{audio_id}/parts/{number}:
+    put:
+      tags:
+      - audio
+      summary: Upload Part
+      operationId: upload_part_v1_audio_sources__audio_id__parts__number__put
+      parameters:
+      - name: audio_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Audio Id
+      - name: number
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Number
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/audio-sources/{audio_id}/parts:
+    get:
+      tags:
+      - audio
+      summary: List Parts
+      operationId: list_parts_v1_audio_sources__audio_id__parts_get
+      parameters:
+      - name: audio_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Audio Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartList'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/audio-sources/{audio_id}/complete:
     post:
-      operationId: completeAudioSource
-      tags: [audio]
-      summary: 提交上传完成，触发转写
-      description: |
-        服务端合并分片后按 sha256 校验整体内容，通过后建立转写任务。
-        同一音频源重复调用按重转写处理，结果整体覆盖。
+      tags:
+      - audio
+      summary: Complete Upload
+      operationId: complete_upload_v1_audio_sources__audio_id__complete_post
+      parameters:
+      - name: audio_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Audio Id
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [totalParts, sha256]
-              properties:
-                totalParts:
-                  type: integer
-                  minimum: 1
-                sha256:
-                  type: string
-                  description: 合并后完整文件的十六进制 sha256
+              $ref: '#/components/schemas/CompleteRequest'
       responses:
-        "202":
-          description: 已进入转写队列
+        '202':
+          description: Successful Response
           content:
             application/json:
               schema:
                 type: object
-                required: [id, status, sizeBytes, sha256, jobId]
-                properties:
-                  id:
-                    type: integer
-                    format: int64
-                  status:
-                    type: string
-                    enum: [ready]
-                  sizeBytes:
-                    type: integer
-                    format: int64
-                  sha256:
-                    type: string
-                  jobId:
-                    type: integer
-                    format: int64
-                    description: 转写任务 ID，可查询任务状态
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          description: 分片缺失、校验失败或重复提交
+                additionalProperties: true
+                title: Response Complete Upload V1 Audio Sources  Audio Id  Complete
+                  Post
+        '422':
+          description: Validation Error
           content:
-            application/problem+json:
+            application/json:
               schema:
-                $ref: "#/components/schemas/Problem"
-
-  /v1/transcription-jobs/{id}:
-    parameters:
-      - $ref: "#/components/parameters/Id"
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/transcription-jobs/{job_id}:
     get:
-      operationId: getTranscriptionJob
-      tags: [transcript]
-      summary: 查询当前用户的转写任务状态
-      description: 任务可能因失败而重试；lastError 是最近一次失败原因，不代表任务已终止。
+      tags:
+      - transcript
+      summary: Get Transcription Job
+      operationId: get_transcription_job_v1_transcription_jobs__job_id__get
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Job Id
       responses:
-        "200":
-          description: 转写任务状态
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                type: object
-                required: [id, audioSourceId, status, attempts, lastError]
-                properties:
-                  id:
-                    type: integer
-                    format: int64
-                  audioSourceId:
-                    type: integer
-                    format: int64
-                  status:
-                    type: string
-                    enum: [pending, running, done, failed]
-                  attempts:
-                    type: integer
-                    minimum: 0
-                  lastError:
-                    type: string
-                    nullable: true
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
+                $ref: '#/components/schemas/TranscriptionJobOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/transcripts:
     get:
-      operationId: listTranscripts
-      tags: [transcript]
-      summary: 按时间、说话人、标签过滤转写
+      tags:
+      - transcript
+      summary: List Transcripts
+      operationId: list_transcripts_v1_transcripts_get
       parameters:
-        - $ref: "#/components/parameters/From"
-        - $ref: "#/components/parameters/To"
-        - name: speakerId
-          in: query
-          schema:
-            type: integer
-            format: int64
-        - name: tagId
-          in: query
-          description: >-
-            按标签过滤：返回标签时间所在的**那一条**转写。标签落在静音段时
-            退化为时间上最近的一条，不会返回整个音频源
-          schema:
-            type: integer
-            format: int64
-        - $ref: "#/components/parameters/Cursor"
-        - $ref: "#/components/parameters/Limit"
+      - name: from
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: From
+      - name: to
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: To
+      - name: speakerId
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Speakerid
+      - name: tagId
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tagid
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
       responses:
-        "200":
-          description: 转写分页
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Transcript"
-                  nextCursor:
-                    type: integer
-                    nullable: true
-
-  /v1/transcripts/{id}:
-    parameters:
-      - $ref: "#/components/parameters/Id"
+                $ref: '#/components/schemas/TranscriptPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/transcripts/{stt_id}:
     get:
-      operationId: getTranscript
-      tags: [transcript]
-      summary: 单条转写详情
-      responses:
-        "200":
-          description: 详情
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Transcript"
-        "404":
-          $ref: "#/components/responses/NotFound"
-    patch:
-      operationId: updateTranscript
-      tags: [transcript]
-      summary: 修正文本或说话人
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                text:
-                  type: string
-                speakerId:
-                  type: integer
-                  format: int64
-                  nullable: true
-      responses:
-        "200":
-          description: 更新后的内容
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Transcript"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /v1/transcripts/{id}/playback:
-    parameters:
-      - $ref: "#/components/parameters/Id"
-    get:
-      operationId: getTranscriptPlayback
-      tags: [transcript]
-      summary: 回放定位
-      responses:
-        "200":
-          description: 定位信息
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PlaybackRef"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /v1/speakers:
-    get:
-      operationId: listSpeakers
-      tags: [speaker]
-      summary: 说话人列表
+      tags:
+      - transcript
+      summary: Get Transcript
+      operationId: get_transcript_v1_transcripts__stt_id__get
       parameters:
-        - name: placeholder
-          in: query
-          required: false
-          description: 只返回未识别的占位条目，便于批量命名
-          schema:
-            type: boolean
-      responses:
-        "200":
-          description: 列表
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Speaker"
-    post:
-      operationId: createSpeaker
-      tags: [speaker]
-      summary: 创建说话人并注册声纹
-      requestBody:
+      - name: stt_id
+        in: path
         required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [name]
-              properties:
-                name:
-                  type: string
-                sampleTranscriptIds:
-                  type: array
-                  items:
-                    type: integer
-                    format: int64
+        schema:
+          type: integer
+          title: Stt Id
       responses:
-        "201":
-          description: 已创建
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Speaker"
-
-  /v1/speakers/{id}:
-    parameters:
-      - $ref: "#/components/parameters/Id"
+                $ref: '#/components/schemas/TranscriptOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
     patch:
-      operationId: updateSpeaker
-      tags: [speaker]
-      summary: 重命名说话人
+      tags:
+      - transcript
+      summary: Patch Transcript
+      operationId: patch_transcript_v1_transcripts__stt_id__patch
+      parameters:
+      - name: stt_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Stt Id
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [name]
-              properties:
-                name:
-                  type: string
+              $ref: '#/components/schemas/TranscriptPatch'
       responses:
-        "200":
-          description: 更新后的说话人
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Speaker"
-        "404":
-          $ref: "#/components/responses/NotFound"
-    delete:
-      operationId: deleteSpeaker
-      tags: [speaker]
-      summary: 删除说话人，关联转写置空
-      responses:
-        "204":
-          description: 已删除
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /v1/speakers/{id}/merge:
-    parameters:
-      - $ref: "#/components/parameters/Id"
-    post:
-      operationId: mergeSpeaker
-      tags: [speaker]
-      summary: 把源说话人合并进当前说话人
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [sourceSpeakerId]
-              properties:
-                sourceSpeakerId:
-                  type: integer
-                  format: int64
-      responses:
-        "200":
-          description: 合并结果
+                $ref: '#/components/schemas/TranscriptOut'
+        '422':
+          description: Validation Error
           content:
             application/json:
               schema:
-                type: object
-                required: [movedTranscripts]
-                properties:
-                  movedTranscripts:
-                    type: integer
-
-  /v1/speakers/{id}/samples:
-    parameters:
-      - $ref: "#/components/parameters/Id"
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/transcripts/{stt_id}/playback:
     get:
-      operationId: listSpeakerSamples
-      tags: [speaker]
-      summary: 代表性声纹样本
+      tags:
+      - transcript
+      summary: Get Playback
+      operationId: get_playback_v1_transcripts__stt_id__playback_get
+      parameters:
+      - name: stt_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Stt Id
       responses:
-        "200":
-          description: 样本列表
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Transcript"
-    post:
-      operationId: addSpeakerSample
-      tags: [speaker]
-      summary: 添加声纹样本
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [transcriptId]
-              properties:
-                transcriptId:
-                  type: integer
-                  format: int64
-      responses:
-        "201":
-          description: 已添加
-
-  /v1/tags:
+                $ref: '#/components/schemas/PlaybackRef'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/audio-sources/{audio_id}/content:
     get:
-      operationId: listTags
-      tags: [tag]
-      summary: 标签列表
-      responses:
-        "200":
-          description: 列表
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Tag"
-    post:
-      operationId: createTag
-      tags: [tag]
-      summary: 创建标签
-      requestBody:
+      tags:
+      - transcript
+      summary: Get Content
+      operationId: get_content_v1_audio_sources__audio_id__content_get
+      parameters:
+      - name: audio_id
+        in: path
         required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/TagInput"
+        schema:
+          type: integer
+          title: Audio Id
+      - name: Range
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Range
       responses:
-        "201":
-          description: 已创建
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Tag"
-
-  /v1/tags/{id}:
-    parameters:
-      - $ref: "#/components/parameters/Id"
-    patch:
-      operationId: updateTag
-      tags: [tag]
-      summary: 更新标签
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/TagInput"
-      responses:
-        "200":
-          description: 更新后的标签
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Tag"
-        "404":
-          $ref: "#/components/responses/NotFound"
-    delete:
-      operationId: deleteTag
-      tags: [tag]
-      summary: 删除标签
-      responses:
-        "204":
-          description: 已删除
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /v1/terminology:
-    get:
-      operationId: listTerminology
-      tags: [terminology]
-      summary: 术语列表
-      responses:
-        "200":
-          description: 列表
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Terminology"
-    post:
-      operationId: createTerminology
-      tags: [terminology]
-      summary: 新增术语
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/TerminologyInput"
-      responses:
-        "201":
-          description: 已创建
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Terminology"
-
-  /v1/terminology/{id}:
-    parameters:
-      - $ref: "#/components/parameters/Id"
-    patch:
-      operationId: updateTerminology
-      tags: [terminology]
-      summary: 更新术语
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/TerminologyInput"
-      responses:
-        "200":
-          description: 更新后的术语
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Terminology"
-        "404":
-          $ref: "#/components/responses/NotFound"
-    delete:
-      operationId: deleteTerminology
-      tags: [terminology]
-      summary: 删除术语
-      responses:
-        "204":
-          description: 已删除
-        "404":
-          $ref: "#/components/responses/NotFound"
-
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/search:
     post:
-      operationId: search
-      tags: [search]
-      summary: 语义检索（M3 落地）
+      tags:
+      - search
+      summary: Search
+      operationId: search_v1_search_post
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [query]
-              properties:
-                query:
-                  type: string
-                from:
-                  type: string
-                  format: date-time
-                to:
-                  type: string
-                  format: date-time
-                speakerIds:
-                  type: array
-                  items:
-                    type: integer
-                    format: int64
-                topK:
-                  type: integer
-                  default: 8
-                  maximum: 50
+              $ref: '#/components/schemas/SearchRequest'
+        required: true
       responses:
-        "200":
-          description: 命中的转写片段，按相关度降序；组上下文需要时间顺序时由调用方自行排序
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/TranscriptHit"
-                  appliedRange:
-                    allOf:
-                      - $ref: "#/components/schemas/AppliedRange"
-                    nullable: true
-                    description: >-
-                      实际生效的时间范围。请求显式传了 from/to 时为请求值；
-                      否则从问句里解析（如「上周三」）；两者都没有则为 null
-
-  /v1/chat/sessions:
-    get:
-      operationId: listChatSessions
-      tags: [chat]
-      summary: 会话列表，按最后活跃时间倒序
-      parameters:
-        - $ref: "#/components/parameters/Cursor"
-        - $ref: "#/components/parameters/Limit"
-      responses:
-        "200":
-          description: 会话分页
+                $ref: '#/components/schemas/SearchResponse'
+        '422':
+          description: Validation Error
           content:
             application/json:
               schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/ChatSession"
-                  nextCursor:
-                    type: integer
-                    nullable: true
-    post:
-      operationId: createChatSession
-      tags: [chat]
-      summary: 新建会话，不继承任何历史
-      responses:
-        "201":
-          description: 已创建
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [id]
-                properties:
-                  id:
-                    type: string
-                    format: uuid
-
-  /v1/chat/sessions/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-    get:
-      operationId: getChatSession
-      tags: [chat]
-      summary: 会话内容
-      responses:
-        "200":
-          description: 会话
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [id, messages]
-                properties:
-                  id:
-                    type: string
-                    format: uuid
-                  messages:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/ChatMessage"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /v1/chat/sessions/{id}/messages:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-    post:
-      operationId: sendChatMessage
-      tags: [chat]
-      summary: 发送消息，流式返回
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [content]
-              properties:
-                content:
-                  type: string
-      responses:
-        "200":
-          description: |
-            SSE 流。事件类型：
-            - `token`：答案增量文本
-            - `citation`：新增一条引用（transcriptId、absoluteTime、speaker）
-            - `tool_call`：模型发起工具调用（name、args）
-            - `tool_result`：工具返回（name、summary、failed）
-            - `action_proposed`：提议的写操作（actionId、actionType、preview），需客户端确认
-            - `done`：本轮结束（messageId）
-          content:
-            text/event-stream:
-              schema:
-                type: string
-
-  /v1/actions/{actionId}/confirm:
-    parameters:
-      - name: actionId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-    post:
-      operationId: confirmAction
-      tags: [chat]
-      summary: 确认并执行提议的写操作
-      description: 仅 status=pending 且未过期可确认。未确认的提议绝不落库。
-      responses:
-        "200":
-          description: 执行结果
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [status]
-                properties:
-                  status:
-                    type: string
-                    enum: [done, failed]
-                  detail:
-                    type: string
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          description: 已处理或已过期
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/Problem"
-
-  /v1/actions/{actionId}/cancel:
-    parameters:
-      - name: actionId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-    post:
-      operationId: cancelAction
-      tags: [chat]
-      summary: 取消提议的写操作
-      responses:
-        "204":
-          description: 已取消
-        "404":
-          $ref: "#/components/responses/NotFound"
-
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/deletions:
     post:
-      operationId: createDeletion
-      tags: [deletion]
-      summary: 按范围批量删除，异步清理三库
-      description: 不提供智能体工具入口，避免模型误解指令造成误删。
+      tags:
+      - deletion
+      summary: Create Deletion
+      operationId: create_deletion_v1_deletions_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeletionRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionSummary'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/jobs:
+    post:
+      tags:
+      - export
+      summary: Create Job
+      operationId: create_job_v1_jobs_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobCreate'
+        required: true
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncJobOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/jobs/{job_id}:
+    get:
+      tags:
+      - export
+      summary: Get Job
+      operationId: get_job_v1_jobs__job_id__get
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncJobOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/jobs/{job_id}/download:
+    get:
+      tags:
+      - export
+      summary: Download Job
+      operationId: download_job_v1_jobs__job_id__download_get
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/terminology:
+    get:
+      tags:
+      - terminology
+      summary: List Terminology
+      operationId: list_terminology_v1_terminology_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TerminologyList'
+    post:
+      tags:
+      - terminology
+      summary: Create Terminology
+      operationId: create_terminology_v1_terminology_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TerminologyInput'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TerminologyOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/terminology/{term_id}:
+    patch:
+      tags:
+      - terminology
+      summary: Update Terminology
+      operationId: update_terminology_v1_terminology__term_id__patch
+      parameters:
+      - name: term_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Term Id
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/DeletionRequest"
+              $ref: '#/components/schemas/TerminologyInput'
       responses:
-        "200":
-          description: 影响范围统计；dryRun 为 true 时只统计不执行
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TerminologyOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - terminology
+      summary: Delete Terminology
+      operationId: delete_terminology_v1_terminology__term_id__delete
+      parameters:
+      - name: term_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Term Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/tags:
+    get:
+      tags:
+      - tag
+      summary: List Tags
+      operationId: list_tags_v1_tags_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TagList'
+    post:
+      tags:
+      - tag
+      summary: Create Tag
+      operationId: create_tag_v1_tags_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TagInput'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TagOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/tags/{tag_id}:
+    patch:
+      tags:
+      - tag
+      summary: Update Tag
+      operationId: update_tag_v1_tags__tag_id__patch
+      parameters:
+      - name: tag_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Tag Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TagInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TagOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - tag
+      summary: Delete Tag
+      operationId: delete_tag_v1_tags__tag_id__delete
+      parameters:
+      - name: tag_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Tag Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/speakers:
+    get:
+      tags:
+      - speaker
+      summary: List Speakers
+      operationId: list_speakers_v1_speakers_get
+      parameters:
+      - name: placeholder
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Placeholder
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeakerList'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - speaker
+      summary: Create Speaker
+      operationId: create_speaker_v1_speakers_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpeakerCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeakerOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/speakers/{speaker_id}:
+    patch:
+      tags:
+      - speaker
+      summary: Rename Speaker
+      operationId: rename_speaker_v1_speakers__speaker_id__patch
+      parameters:
+      - name: speaker_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Speaker Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpeakerRename'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpeakerOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - speaker
+      summary: Delete Speaker
+      operationId: delete_speaker_v1_speakers__speaker_id__delete
+      parameters:
+      - name: speaker_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Speaker Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/speakers/{speaker_id}/merge:
+    post:
+      tags:
+      - speaker
+      summary: Merge Speaker
+      operationId: merge_speaker_v1_speakers__speaker_id__merge_post
+      parameters:
+      - name: speaker_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Speaker Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MergeRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MergeResult'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/speakers/{speaker_id}/samples:
+    get:
+      tags:
+      - speaker
+      summary: List Samples
+      operationId: list_samples_v1_speakers__speaker_id__samples_get
+      parameters:
+      - name: speaker_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Speaker Id
+      responses:
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
                 type: object
-                required: [affectedAudioSources, affectedTranscripts, purgeTaskCount]
-                properties:
-                  affectedAudioSources:
-                    type: integer
-                  affectedTranscripts:
-                    type: integer
-                  purgeTaskCount:
-                    type: integer
-
-  /v1/jobs:
+                additionalProperties: true
+                title: Response List Samples V1 Speakers  Speaker Id  Samples Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
     post:
-      operationId: createJob
-      tags: [export]
-      summary: 创建异步任务（导出或超长范围总结）
+      tags:
+      - speaker
+      summary: Add Sample
+      operationId: add_sample_v1_speakers__speaker_id__samples_post
+      parameters:
+      - name: speaker_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Speaker Id
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/JobCreate"
+              type: object
+              additionalProperties: true
+              title: Payload
       responses:
-        "202":
-          description: 已入队
+        '201':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AsyncJob"
-
-  /v1/jobs/{id}:
-    parameters:
-      - name: id
+                type: object
+                additionalProperties: true
+                title: Response Add Sample V1 Speakers  Speaker Id  Samples Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/chat/sessions:
+    get:
+      tags:
+      - chat
+      summary: List Chat Sessions
+      operationId: list_chat_sessions_v1_chat_sessions_get
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatSessionList'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - chat
+      summary: Create Chat Session
+      operationId: create_chat_session_v1_chat_sessions_post
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Create Chat Session V1 Chat Sessions Post
+  /v1/chat/sessions/{session_id}:
+    get:
+      tags:
+      - chat
+      summary: Get Chat Session
+      operationId: get_chat_session_v1_chat_sessions__session_id__get
+      parameters:
+      - name: session_id
         in: path
         required: true
         schema:
           type: string
-          format: uuid
-    get:
-      operationId: getJob
-      tags: [export]
-      summary: 任务状态与结果
+          title: Session Id
       responses:
-        "200":
-          description: 任务详情
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AsyncJob"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /v1/jobs/{id}/download:
-    parameters:
-      - name: id
+                $ref: '#/components/schemas/ChatSessionDetail'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/chat/sessions/{session_id}/messages:
+    post:
+      tags:
+      - chat
+      summary: Send Chat Message
+      operationId: send_chat_message_v1_chat_sessions__session_id__messages_post
+      parameters:
+      - name: session_id
         in: path
         required: true
         schema:
           type: string
-          format: uuid
-    get:
-      operationId: downloadJobArtifact
-      tags: [export]
-      summary: 下载导出产物，重定向到对象存储预签名地址
+          title: Session Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessage'
       responses:
-        "302":
-          description: 重定向到预签名地址（对象存储可用时）
-        "200":
-          description: 直接回传产物；对象存储无预签名能力时（如本地内存实现）走这条路
+        '200':
+          description: Successful Response
           content:
-            application/zip:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
               schema:
-                type: string
-                format: binary
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          description: 任务未完成或产物已过期
-
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/actions/{action_id}/confirm:
+    post:
+      tags:
+      - chat
+      summary: Confirm Action
+      operationId: confirm_action_v1_actions__action_id__confirm_post
+      parameters:
+      - name: action_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Action Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionResult'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/actions/{action_id}/cancel:
+    post:
+      tags:
+      - chat
+      summary: Cancel Action
+      operationId: cancel_action_v1_actions__action_id__cancel_post
+      parameters:
+      - name: action_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Action Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
 components:
-  securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-
-  parameters:
-    Id:
-      name: id
-      in: path
-      required: true
-      schema:
-        type: integer
-        format: int64
-    From:
-      name: from
-      in: query
-      description: 起始时间，含
-      schema:
-        type: string
-        format: date-time
-    To:
-      name: to
-      in: query
-      description: 结束时间，不含
-      schema:
-        type: string
-        format: date-time
-    Cursor:
-      name: cursor
-      in: query
-      description: 上一页最后一条 id
-      schema:
-        type: integer
-        format: int64
-    Limit:
-      name: limit
-      in: query
-      schema:
-        type: integer
-        default: 50
-        minimum: 1
-        maximum: 200
-
-  responses:
-    Unauthorized:
-      description: 未认证
-      content:
-        application/problem+json:
-          schema:
-            $ref: "#/components/schemas/Problem"
-    NotFound:
-      description: 资源不存在或不属于当前用户
-      content:
-        application/problem+json:
-          schema:
-            $ref: "#/components/schemas/Problem"
-
   schemas:
-    Problem:
-      type: object
-      required: [type, title, status]
+    ActionResult:
       properties:
-        type:
-          type: string
-        title:
-          type: string
         status:
-          type: integer
+          type: string
+          title: Status
         detail:
-          type: string
-
-    Me:
-      type: object
-      required: [id, displayName, timezone]
-      properties:
-        id:
-          type: integer
-          format: int64
-        displayName:
-          type: string
-        timezone:
-          type: string
-          example: Asia/Shanghai
-
-    AudioSourceCreate:
-      type: object
-      required: [absoluteStartDateTime, absoluteEndDateTime]
-      properties:
-        absoluteStartDateTime:
-          type: string
-          format: date-time
-        absoluteEndDateTime:
-          type: string
-          format: date-time
-        scenes:
-          type: array
-          description: 客户端本地场景标注，服务端只存储不解释
-          maxItems: 500
-          items:
-            $ref: "#/components/schemas/SceneAnnotation"
-        metadata:
-          type: object
-          additionalProperties: true
-
-    Waveform:
-      type: object
-      required: [audioSourceId, durationMs, buckets, peaks, rms]
-      properties:
-        audioSourceId:
-          type: integer
-          format: int64
-        durationMs:
-          type: integer
-          format: int64
-        buckets:
-          type: integer
-        peaks:
-          type: array
-          description: 每桶绝对峰值，已归一化到 0..1
-          items:
-            type: number
-            format: float
-            minimum: 0
-            maximum: 1
-        rms:
-          type: array
-          description: 每桶均方根，已归一化到 0..1
-          items:
-            type: number
-            format: float
-            minimum: 0
-            maximum: 1
-
-    SceneAnnotation:
-      type: object
-      required: [offsetMs, labels]
-      properties:
-        offsetMs:
-          type: integer
-          format: int64
-          description: 相对本段起点的毫秒数
-        durationMs:
-          type: integer
-          format: int64
-          description: 分析窗口长度，YAMNet 固定 960
-        labels:
-          type: array
-          maxItems: 3
-          items:
-            type: string
-            enum: [speech, music, noise, traffic, indoor, outdoor]
-        score:
-          type: number
-          format: float
-          minimum: 0
-          maximum: 1
-
-    AudioSource:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Detail
       type: object
       required:
-        - id
-        - absoluteStartDateTime
-        - absoluteEndDateTime
-        - status
-        - createdAt
-      properties:
-        id:
-          type: integer
-          format: int64
-        absoluteStartDateTime:
-          type: string
-          format: date-time
-        absoluteEndDateTime:
-          type: string
-          format: date-time
-        status:
-          type: string
-          enum: [pending, ready, failed]
-          description: pending 为未完成上传；ready 后可回放与转写
-        sizeBytes:
-          type: integer
-          format: int64
-          nullable: true
-        sha256:
-          type: string
-          nullable: true
-        metadata:
-          type: object
-          additionalProperties: true
-        createdAt:
-          type: string
-          format: date-time
-
-    Transcript:
-      type: object
-      required:
-        - id
-        - text
-        - absoluteStartDateTime
-        - absoluteEndDateTime
-        - audioSourceId
-        - audioStartOffset
-        - audioEndOffset
-      properties:
-        id:
-          type: integer
-          format: int64
-        text:
-          type: string
-        absoluteStartDateTime:
-          type: string
-          format: date-time
-        absoluteEndDateTime:
-          type: string
-          format: date-time
-        audioSourceId:
-          type: integer
-          format: int64
-        audioStartOffset:
-          type: integer
-          format: int64
-          description: 距音频源起点的毫秒数，含
-        audioEndOffset:
-          type: integer
-          format: int64
-          description: 距音频源起点的毫秒数，不含
-        speakerId:
-          type: integer
-          format: int64
-          nullable: true
-        speakerLabel:
-          type: string
-          nullable: true
-          description: 说话人分离标签（如 spk1），M2 解析为 speakerId 后清空
-
-    TranscriptHit:
-      allOf:
-        - $ref: "#/components/schemas/Transcript"
-        - type: object
-          required: [score]
-          properties:
-            score:
-              type: number
-              format: float
-            source:
-              type: string
-              enum: [vector, term, both]
-              description: 命中来源。term 表示术语表精确匹配，both 表示两路都命中
-
+      - status
+      title: ActionResult
     AppliedRange:
-      type: object
-      description: 检索实际使用的时间范围。字段不用 from/to：两个名字既是 Python 关键字，也与查询参数重名
-      required: [rangeStart, rangeEnd, label]
       properties:
         rangeStart:
           type: string
           format: date-time
+          title: Rangestart
         rangeEnd:
           type: string
           format: date-time
+          title: Rangeend
         label:
           type: string
-          description: 人类可读的来源，如「上周三」或「请求指定」
-
-    PlaybackRef:
+          title: Label
       type: object
-      required: [audioSourceId, offsetMs, absoluteTime]
-      properties:
-        audioSourceId:
-          type: integer
-          format: int64
-        offsetMs:
-          type: integer
-          format: int64
-          description: 距该音频源起点的毫秒数，客户端用 Range 请求定位
-        absoluteTime:
-          type: string
-          format: date-time
-
-    Speaker:
-      type: object
-      required: [id, name, isPlaceholder]
+      required:
+      - rangeStart
+      - rangeEnd
+      - label
+      title: AppliedRange
+    AsyncJobOut:
       properties:
         id:
+          type: string
+          title: Id
+        jobType:
+          type: string
+          title: Jobtype
+        status:
+          type: string
+          title: Status
+        progress:
           type: integer
-          format: int64
-        name:
-          type: string
-        isPlaceholder:
-          type: boolean
-          description: 未识别占位条目，重命名后转正
-        sampleCount:
-          type: integer
-        updatedAt:
-          type: string
-          format: date-time
-
-    Tag:
-      type: object
-      required: [id, name, absoluteDateTime]
-      properties:
-        id:
-          type: integer
-          format: int64
-        name:
-          type: string
-        description:
-          type: string
-        absoluteDateTime:
-          type: string
-          format: date-time
-        audioSourceId:
-          type: integer
-          format: int64
-          nullable: true
-        audioOffset:
-          type: integer
-          format: int64
-          nullable: true
-
-    TagInput:
-      type: object
-      required: [name, absoluteDateTime]
-      properties:
-        name:
-          type: string
-        description:
-          type: string
-        absoluteDateTime:
-          type: string
-          format: date-time
-        audioSourceId:
-          type: integer
-          format: int64
-          nullable: true
-        audioOffset:
-          type: integer
-          format: int64
-          nullable: true
-
-    Terminology:
-      type: object
-      required: [id, vocab]
-      properties:
-        id:
-          type: integer
-          format: int64
-        vocab:
-          type: string
-        description:
-          type: string
-
-    TerminologyInput:
-      type: object
-      required: [vocab]
-      properties:
-        vocab:
-          type: string
-        description:
-          type: string
-
-    ChatMessage:
-      type: object
-      required: [role, content]
-      properties:
-        role:
-          type: string
-          enum: [user, assistant]
-        content:
-          type: string
-        citations:
-          type: array
-          items:
+          title: Progress
+        sizeBytes:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Sizebytes
+        downloadUrl:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Downloadurl
+        result:
+          anyOf:
+          - additionalProperties: true
             type: object
-            properties:
-              transcriptId:
-                type: integer
-                format: int64
-              absoluteTime:
-                type: string
-                format: date-time
-              speaker:
-                type: string
-
-    ChatSession:
+          - type: 'null'
+          title: Result
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+        expiresAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expiresat
       type: object
-      required: [id, createdAt, lastActiveAt]
+      required:
+      - id
+      - jobType
+      - status
+      - progress
+      title: AsyncJobOut
+    AudioSourceCreate:
+      properties:
+        absoluteStartDateTime:
+          type: string
+          format: date-time
+          title: Absolutestartdatetime
+        absoluteEndDateTime:
+          type: string
+          format: date-time
+          title: Absoluteenddatetime
+        scenes:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/SceneAnnotation'
+            type: array
+            maxItems: 500
+          - type: 'null'
+          title: Scenes
+        metadata:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Metadata
+      type: object
+      required:
+      - absoluteStartDateTime
+      - absoluteEndDateTime
+      title: AudioSourceCreate
+    AudioSourceCreated:
       properties:
         id:
+          type: integer
+          title: Id
+        uploadUrl:
           type: string
-          format: uuid
-        title:
+          title: Uploadurl
+        partSize:
+          type: integer
+          title: Partsize
+      type: object
+      required:
+      - id
+      - uploadUrl
+      - partSize
+      title: AudioSourceCreated
+    AudioSourceOut:
+      properties:
+        id:
+          type: integer
+          title: Id
+        absoluteStartDateTime:
           type: string
-          nullable: true
+          format: date-time
+          title: Absolutestartdatetime
+        absoluteEndDateTime:
+          type: string
+          format: date-time
+          title: Absoluteenddatetime
+        status:
+          type: string
+          title: Status
+        sizeBytes:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Sizebytes
+        sha256:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Sha256
         createdAt:
           type: string
           format: date-time
-        lastActiveAt:
-          type: string
-          format: date-time
-        messageCount:
-          type: integer
-
-    DeletionRequest:
+          title: Createdat
+        metadata:
+          additionalProperties: true
+          type: object
+          title: Metadata
       type: object
-      description: 至少指定一个筛选条件，空条件拒绝执行
+      required:
+      - id
+      - absoluteStartDateTime
+      - absoluteEndDateTime
+      - status
+      - createdAt
+      title: AudioSourceOut
+    AudioSourcePage:
       properties:
-        from:
-          type: string
-          format: date-time
-        to:
-          type: string
-          format: date-time
-        speakerId:
-          type: integer
-          format: int64
-        tagId:
-          type: integer
-          format: int64
-        audioSourceIds:
-          type: array
+        items:
           items:
-            type: integer
-            format: int64
-        dryRun:
-          type: boolean
-          default: false
-          description: 只统计影响范围，不实际删除
-
-    JobCreate:
+            $ref: '#/components/schemas/AudioSourceOut'
+          type: array
+          title: Items
+        nextCursor:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Nextcursor
       type: object
-      required: [jobType]
+      required:
+      - items
+      title: AudioSourcePage
+    ChatMessageOut:
       properties:
-        jobType:
-          type: string
-          enum: [export, summarize]
-        from:
-          type: string
-          format: date-time
-        to:
-          type: string
-          format: date-time
-        speakerId:
+        id:
           type: integer
-          format: int64
-        tagId:
-          type: integer
-          format: int64
-        includeAudio:
-          type: boolean
-          default: true
-          description: 仅 jobType=export 有效
-
-    AsyncJob:
+          title: Id
+        role:
+          type: string
+          title: Role
+        content:
+          type: string
+          title: Content
+        citations:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Citations
       type: object
-      required: [id, jobType, status, progress]
+      required:
+      - id
+      - role
+      - content
+      title: ChatMessageOut
+    ChatSessionDetail:
       properties:
         id:
           type: string
-          format: uuid
+          title: Id
+        messages:
+          items:
+            $ref: '#/components/schemas/ChatMessageOut'
+          type: array
+          title: Messages
+      type: object
+      required:
+      - id
+      - messages
+      title: ChatSessionDetail
+    ChatSessionList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ChatSessionOut'
+          type: array
+          title: Items
+        nextCursor:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Nextcursor
+      type: object
+      required:
+      - items
+      title: ChatSessionList
+    ChatSessionOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Title
+        lastActiveAt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Lastactiveat
+      type: object
+      required:
+      - id
+      title: ChatSessionOut
+    CompleteRequest:
+      properties:
+        totalParts:
+          type: integer
+          minimum: 1.0
+          title: Totalparts
+        sha256:
+          type: string
+          title: Sha256
+      type: object
+      required:
+      - totalParts
+      - sha256
+      title: CompleteRequest
+    DeletionRequest:
+      properties:
+        from:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: From
+        to:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: To
+        speakerId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Speakerid
+        tagId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tagid
+        audioSourceIds:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          title: Audiosourceids
+        dryRun:
+          type: boolean
+          title: Dryrun
+          default: true
+      type: object
+      title: DeletionRequest
+    DeletionSummary:
+      properties:
+        affectedAudioSources:
+          type: integer
+          title: Affectedaudiosources
+        affectedTranscripts:
+          type: integer
+          title: Affectedtranscripts
+        purgeTaskCount:
+          type: integer
+          title: Purgetaskcount
+      type: object
+      required:
+      - affectedAudioSources
+      - affectedTranscripts
+      - purgeTaskCount
+      title: DeletionSummary
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    JobCreate:
+      properties:
         jobType:
           type: string
-          enum: [export, summarize]
-        status:
-          type: string
-          enum: [pending, running, done, failed]
-        progress:
+          pattern: ^(export|summarize)$
+          title: Jobtype
+        from:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: From
+        to:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: To
+        speakerId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Speakerid
+        tagId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tagid
+        includeAudio:
+          type: boolean
+          title: Includeaudio
+          default: true
+      type: object
+      required:
+      - jobType
+      title: JobCreate
+    MergeRequest:
+      properties:
+        sourceSpeakerId:
           type: integer
-          minimum: 0
-          maximum: 100
-        sizeBytes:
+          minimum: 1.0
+          title: Sourcespeakerid
+      type: object
+      required:
+      - sourceSpeakerId
+      title: MergeRequest
+    MergeResult:
+      properties:
+        movedTranscripts:
           type: integer
-          format: int64
-          nullable: true
-        downloadUrl:
+          title: Movedtranscripts
+      type: object
+      required:
+      - movedTranscripts
+      title: MergeResult
+    PartItem:
+      properties:
+        n:
+          type: integer
+          title: N
+        size:
+          type: integer
+          title: Size
+        etag:
           type: string
-          nullable: true
-        result:
-          type: object
-          nullable: true
-          description: jobType=summarize 时的摘要与引用
-          additionalProperties: true
-        error:
-          type: string
-          nullable: true
-        expiresAt:
+          title: Etag
+      type: object
+      required:
+      - n
+      - size
+      - etag
+      title: PartItem
+    PartList:
+      properties:
+        parts:
+          items:
+            $ref: '#/components/schemas/PartItem'
+          type: array
+          title: Parts
+      type: object
+      required:
+      - parts
+      title: PartList
+    PlaybackRef:
+      properties:
+        audioSourceId:
+          type: integer
+          title: Audiosourceid
+        offsetMs:
+          type: integer
+          title: Offsetms
+        absoluteTime:
           type: string
           format: date-time
-          nullable: true
+          title: Absolutetime
+      type: object
+      required:
+      - audioSourceId
+      - offsetMs
+      - absoluteTime
+      title: PlaybackRef
+    SceneAnnotation:
+      properties:
+        offsetMs:
+          type: integer
+          minimum: 0.0
+          title: Offsetms
+        durationMs:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Durationms
+        labels:
+          items:
+            type: string
+          type: array
+          maxItems: 3
+          minItems: 1
+          title: Labels
+        score:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Score
+      type: object
+      required:
+      - offsetMs
+      - labels
+      title: SceneAnnotation
+    SearchRequest:
+      properties:
+        query:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Query
+        from:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: From
+        to:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: To
+        speakerIds:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          title: Speakerids
+        topK:
+          type: integer
+          maximum: 50.0
+          minimum: 1.0
+          title: Topk
+          default: 8
+      type: object
+      required:
+      - query
+      title: SearchRequest
+    SearchResponse:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/TranscriptHit'
+          type: array
+          title: Items
+        appliedRange:
+          anyOf:
+          - $ref: '#/components/schemas/AppliedRange'
+          - type: 'null'
+      type: object
+      required:
+      - items
+      title: SearchResponse
+    SendMessage:
+      properties:
+        content:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Content
+      type: object
+      required:
+      - content
+      title: SendMessage
+    SpeakerCreate:
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Name
+        sampleTranscriptIds:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          title: Sampletranscriptids
+      type: object
+      required:
+      - name
+      title: SpeakerCreate
+    SpeakerList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/SpeakerOut'
+          type: array
+          title: Items
+      type: object
+      required:
+      - items
+      title: SpeakerList
+    SpeakerOut:
+      properties:
+        id:
+          type: integer
+          title: Id
+        name:
+          type: string
+          title: Name
+        isPlaceholder:
+          type: boolean
+          title: Isplaceholder
+        hasVoiceprint:
+          type: boolean
+          title: Hasvoiceprint
+      type: object
+      required:
+      - id
+      - name
+      - isPlaceholder
+      - hasVoiceprint
+      title: SpeakerOut
+    SpeakerRename:
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Name
+      type: object
+      required:
+      - name
+      title: SpeakerRename
+    TagInput:
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Name
+        absoluteDateTime:
+          type: string
+          format: date-time
+          title: Absolutedatetime
+        description:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Description
+        audioSourceId:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Audiosourceid
+        audioOffset:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Audiooffset
+      type: object
+      required:
+      - name
+      - absoluteDateTime
+      title: TagInput
+    TagList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/TagOut'
+          type: array
+          title: Items
+      type: object
+      required:
+      - items
+      title: TagList
+    TagOut:
+      properties:
+        id:
+          type: integer
+          title: Id
+        name:
+          type: string
+          title: Name
+        absoluteDateTime:
+          type: string
+          format: date-time
+          title: Absolutedatetime
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        audioSourceId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Audiosourceid
+        audioOffset:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Audiooffset
+      type: object
+      required:
+      - id
+      - name
+      - absoluteDateTime
+      title: TagOut
+    TerminologyInput:
+      properties:
+        vocab:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Vocab
+        description:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Description
+      type: object
+      required:
+      - vocab
+      title: TerminologyInput
+    TerminologyList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/TerminologyOut'
+          type: array
+          title: Items
+      type: object
+      required:
+      - items
+      title: TerminologyList
+    TerminologyOut:
+      properties:
+        id:
+          type: integer
+          title: Id
+        vocab:
+          type: string
+          title: Vocab
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+      type: object
+      required:
+      - id
+      - vocab
+      title: TerminologyOut
+    TranscriptHit:
+      properties:
+        id:
+          type: integer
+          title: Id
+        text:
+          type: string
+          title: Text
+        absoluteStartDateTime:
+          type: string
+          format: date-time
+          title: Absolutestartdatetime
+        absoluteEndDateTime:
+          type: string
+          format: date-time
+          title: Absoluteenddatetime
+        audioSourceId:
+          type: integer
+          title: Audiosourceid
+        audioStartOffset:
+          type: integer
+          title: Audiostartoffset
+        audioEndOffset:
+          type: integer
+          title: Audioendoffset
+        speakerId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Speakerid
+        speakerLabel:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Speakerlabel
+        score:
+          type: number
+          title: Score
+        source:
+          type: string
+          title: Source
+          default: vector
+      type: object
+      required:
+      - id
+      - text
+      - absoluteStartDateTime
+      - absoluteEndDateTime
+      - audioSourceId
+      - audioStartOffset
+      - audioEndOffset
+      - score
+      title: TranscriptHit
+    TranscriptOut:
+      properties:
+        id:
+          type: integer
+          title: Id
+        text:
+          type: string
+          title: Text
+        absoluteStartDateTime:
+          type: string
+          format: date-time
+          title: Absolutestartdatetime
+        absoluteEndDateTime:
+          type: string
+          format: date-time
+          title: Absoluteenddatetime
+        audioSourceId:
+          type: integer
+          title: Audiosourceid
+        audioStartOffset:
+          type: integer
+          title: Audiostartoffset
+        audioEndOffset:
+          type: integer
+          title: Audioendoffset
+        speakerId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Speakerid
+        speakerLabel:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Speakerlabel
+      type: object
+      required:
+      - id
+      - text
+      - absoluteStartDateTime
+      - absoluteEndDateTime
+      - audioSourceId
+      - audioStartOffset
+      - audioEndOffset
+      title: TranscriptOut
+    TranscriptPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/TranscriptOut'
+          type: array
+          title: Items
+        nextCursor:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Nextcursor
+      type: object
+      required:
+      - items
+      title: TranscriptPage
+    TranscriptPatch:
+      properties:
+        text:
+          anyOf:
+          - type: string
+            maxLength: 2000
+            minLength: 1
+          - type: 'null'
+          title: Text
+        speakerId:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Speakerid
+      type: object
+      title: TranscriptPatch
+    TranscriptionJobOut:
+      properties:
+        id:
+          type: integer
+          title: Id
+        audioSourceId:
+          type: integer
+          title: Audiosourceid
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - done
+          - failed
+          title: Status
+        attempts:
+          type: integer
+          title: Attempts
+        lastError:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Lasterror
+      type: object
+      required:
+      - id
+      - audioSourceId
+      - status
+      - attempts
+      - lastError
+      title: TranscriptionJobOut
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+    WaveformResponse:
+      properties:
+        audioSourceId:
+          type: integer
+          title: Audiosourceid
+        durationMs:
+          type: integer
+          title: Durationms
+        buckets:
+          type: integer
+          title: Buckets
+        peaks:
+          items:
+            type: number
+          type: array
+          title: Peaks
+        rms:
+          items:
+            type: number
+          type: array
+          title: Rms
+      type: object
+      required:
+      - audioSourceId
+      - durationMs
+      - buckets
+      - peaks
+      - rms
+      title: WaveformResponse
+tags:
+- name: basic
+  description: 健康检查与当前用户
+- name: audio
+  description: 音频源与分片上传
+- name: transcript
+  description: 转写与回放定位
+- name: speaker
+  description: 说话人与声纹
+- name: tag
+  description: 标签
+- name: terminology
+  description: 术语库
+- name: search
+  description: 检索
+- name: chat
+  description: 智能体会话
+- name: deletion
+  description: 批量删除
+- name: export
+  description: 导出与异步任务

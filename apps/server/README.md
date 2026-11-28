@@ -42,6 +42,21 @@ apps/server/
 └── tests/
 ```
 
+## OpenAPI 文档
+
+API 以 FastAPI 路由和模型为唯一来源。安装开发依赖后，在本目录执行：
+
+```powershell
+uv sync --frozen --extra dev
+uv run --frozen python export_openapi.py
+# 可选：导出到其他位置
+uv run --frozen python export_openapi.py --output openapi.local.yaml
+```
+
+默认更新 [api/openapi.yaml](../../api/openapi.yaml)，无需启动应用生命周期、数据库或模型，不要手工修改该生成文件。CI 会重新导出并检查差异，单元测试比较完整规范。接口修改后应一起提交导出结果。
+
+服务运行时，`/openapi.json` 提供同源规范，`/docs` 为 Swagger UI，`/redoc` 为 ReDoc。不再依赖 Node.js / Bun 或预生成 TypeScript 类型。生成器不会自动补全代码中未声明的响应和协议细节，参见 [客户端接入指南](../../api/CLIENT.md)。
+
 ## 本地运行
 
 ```bash

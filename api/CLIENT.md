@@ -1,7 +1,8 @@
 # 客户端接入指南
 
-给前端与移动端开发者看的落地说明。契约本身在 [openapi.yaml](openapi.yaml)，TypeScript
-类型由 `bun run gen:client` 生成到 [generated/schema.d.ts](generated/schema.d.ts)。
+给前端与移动端开发者看的落地说明。[openapi.yaml](openapi.yaml) 由 FastAPI 路由和模型自动生成，不手工维护，也不再提供预生成的 TypeScript 类型。
+
+在仓库根目录执行 `uv run --frozen --extra dev --directory apps/server python export_openapi.py` 更新文档，无需启动数据库或模型。运行中的服务提供 `/openapi.json`、Swagger UI（`/docs`）和 ReDoc（`/redoc`）。生成文档仅覆盖代码已声明的信息；未明确声明的错误响应、流式或二进制内容等细节仍需参考本指南与服务端实现。
 
 **这份文档只讲契约里看不出来的东西**：调用顺序、单位、容易踩的坑。
 
