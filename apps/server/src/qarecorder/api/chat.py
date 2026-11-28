@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from qarecorder.generation import (
+    ExtractiveGenerator,
     GenerationRequest,
     GenerationResult,
     Generator,
@@ -234,6 +235,8 @@ async def _generate(
     generator: Generator | None = getattr(res, "generator", None)
     if generator is None:
         return fallback_answer(request.hits), True
+    if not request.hits:
+        return GenerationResult(answer="没有找到相关记录。"), True
 
     last_reason = ""
     for _ in range(2):
@@ -244,7 +247,7 @@ async def _generate(
             continue
         ok, reason = validate_citations(result, request)
         if ok:
-            return result, False
+            return result, isinstance(generator, ExtractiveGenerator)
         last_reason = reason
 
     fallback = fallback_answer(request.hits)

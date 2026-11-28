@@ -178,8 +178,50 @@ async def test_extractive_generator_streams_tokens_with_citations(
 
     assert "event: citation" in body
     assert "event: token" in body
-    assert '"degraded": false' in body
+    assert '"degraded": true' in body
+    assert "候选原话" in body
+    assert "尚未判断能否回答" in body
     assert "预算我这边初步估了三十万" in body
+
+    unrelated = await chat_client.post(
+        f"/v1/chat/sessions/{session_id}/messages",
+        headers=auth_headers,
+        json={"content": "推荐的数据库备份软件叫什么？"},
+    )
+    assert unrelated.status_code == 200
+    assert "event: citation" in unrelated.text
+    assert "尚未判断能否回答" in unrelated.text
+    assert '"degraded": true' in unrelated.text
+
+    detail = await chat_client.get(f"/v1/chat/sessions/{session_id}", headers=auth_headers)
+    last_message = detail.json()["messages"][-1]
+    assert "候选原话" in last_message["content"]
+    assert last_message["citations"]
+
+
+async def test_empty_retrieval_skips_generator(
+    chat_resources: Resources,
+) -> None:
+    from qarecorder.api.chat import _generate
+    from qarecorder.generation import GenerationRequest, GenerationResult
+
+    calls: list[GenerationRequest] = []
+
+    class UnexpectedGenerator:
+        model_id = "unexpected"
+
+        async def generate(self, request: GenerationRequest) -> GenerationResult:
+            calls.append(request)
+            raise AssertionError("空检索不应调用生成器")
+
+    chat_resources.generator = UnexpectedGenerator()
+    result, degraded = await _generate(
+        res=chat_resources, request=GenerationRequest(question="没有记录的问题", hits=[])
+    )
+    assert result.answer == "没有找到相关记录。"
+    assert result.citations == []
+    assert degraded
+    assert calls == []
 
 
 async def test_new_proposal_supersedes_pending_in_same_session(

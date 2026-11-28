@@ -52,6 +52,8 @@ async def test_extractive_answer_cites_every_line() -> None:
     assert len(result.citations) == 2
     assert [c.transcript_id for c in result.citations] == [1, 2]
     assert "预算三十万" in result.answer
+    assert "候选原话" in result.answer
+    assert "尚未判断能否回答" in result.answer
     assert "[1]" in result.answer
 
 

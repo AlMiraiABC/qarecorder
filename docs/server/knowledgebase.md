@@ -113,10 +113,16 @@ score' = score × (α + (1 − α) × exp(−Δt / τ))
 | 查询改写 · 指代补全与术语归一 | 未实现（需要会话历史与术语别名，目前 `terminology` 只有标准词） |
 | 事实抽取与图召回 | 未实现，Neo4j 初始化不等于业务链路已接通 |
 | rerank | 已有接口与词面重排，正式入口使用 `LexicalReranker`；模型级 cross-encoder 未实现 |
-| 引用强制生成 | 已实现两条路径：有 LLM 时用 `OpenAICompatGenerator`（结构化 JSON + 引用校验），没 LLM 时用 `ExtractiveGenerator` 返回片段列表。两者校验失败都放弃生成，绝不输出无引用答案 |
+| 引用强制生成 | 有 LLM 时用 `OpenAICompatGenerator`（结构化 JSON + 引用校验）；没 LLM 时用 `ExtractiveGenerator` 返回候选原话，明确提示尚未判断能否回答问题，并标记 `degraded=true`。空检索直接返回没有相关记录，不调用生成器。引用校验仅验证引用范围，不证明内容足以回答问题 |
 
 检索入口：`POST /v1/search`，见 [api/search.py](../../apps/server/src/qarecorder/api/search.py)。答案生成与引用校验在聊天接口中执行，见 [api/chat.py](../../apps/server/src/qarecorder/api/chat.py)。正式入口按配置选择 LLM 或抽取式生成器，两个开发入口使用抽取式生成器；真实模型质量尚待验收。完整检索故障降级链与孤儿数据对账仍未完成。
 术语表：`/v1/terminology`，见 [api/terminology.py](../../apps/server/src/qarecorder/api/terminology.py)。
+
+### 2026-11-28 阶段性问答验证
+
+使用人工草稿中前 5 分钟内已确认的 51 条文本，离线调用真实聊天、检索与回放接口：10 个正向问题的返回引用均包含预期原句，引用偏移与原 WAV 的 Range 字节匹配，未授权回放返回 401。该结果不是人工听音验收，也不证明原始 ASR 文本上的端到端效果或真实 LLM 答案质量。
+
+另测 7 条无答案问题后发现：正向问题最高余弦相似度约为 0.602～0.789，无答案问题约为 0.352～0.602，相关话题的无答案问题与正向样本分数重叠。因此没有直接加入统一拒答阈值；搜索仍返回候选，抽取式聊天统一采用保守候选原话模式。此模式不具备自动判断答案可支持性的能力，后续需独立标注的正负问题集与本地判定模型验证。测试材料不加入 Git。
 
 两条与"分数"有关的约定，容易被误读：
 
