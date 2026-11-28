@@ -5,9 +5,8 @@
   "type": "module",
   "description": "智能自动语音记录工具",
   "scripts": {
-    "validate": "node scripts/validate-openapi.mjs && node scripts/validate-sql.mjs",
-    "migrate": "node scripts/migrate.mjs",
-    "smoke": "node scripts/smoke.mjs",
+    "migrate": "uv run --frozen --directory infra python scripts/migrate.py",
+    "smoke": "uv run --frozen --directory infra python scripts/smoke.py",
     "gen:client": "openapi-typescript api/openapi.yaml -o api/generated/schema.d.ts"
   },
   "engines": {
@@ -15,10 +14,6 @@
   },
   "license": "UNLICENSED",
   "devDependencies": {
-    "dotenv": "^18.0.10",
-    "js-yaml": "^5.5.0",
-    "openapi-typescript": "^7.13.0",
-    "pg": "^8.23.1",
-    "pgsql-ast-parser": "^12.0.2"
+    "openapi-typescript": "^7.13.0"
   }
 }

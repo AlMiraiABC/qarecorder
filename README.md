@@ -12,7 +12,7 @@
 | [apps/server/](apps/server/) | 服务端（FastAPI），含不依赖 Docker 的本地演示入口 |
 | [infra/](infra/) | 本地开发环境、数据库迁移、Qdrant / Neo4j 初始化 |
 | [api/](api/) | OpenAPI 契约、[客户端接入指南](api/CLIENT.md)、生成的 TS 类型 |
-| [scripts/](scripts/) | 校验、迁移执行、冒烟检查 |
+| [infra/scripts/](infra/scripts/) | Python 迁移执行、初始化、冒烟检查（uv 管理） |
 | [tools/](tools/) | 单文件 HTML 页面，浏览器直接打开（见下方「本地试用」） |
 | [experiments/](experiments/) | 一次性技术验证，不进入产品代码 |
 | [AGENTS.md](AGENTS.md) | AI 编码 Agent 的项目开发规范 |
@@ -33,11 +33,11 @@ docker compose up -d
 cd ..
 bun install
 
-# 3. 应用数据库迁移
-bun run migrate
+# 3. 安装基础设施工具并应用数据库迁移
+uv sync --frozen --directory infra
+uv run --frozen --directory infra python scripts/migrate.py
 
 # 4. 初始化向量库
-uv sync --directory infra
 uv run --directory infra python scripts/init_qdrant.py
 
 # 5. 初始化图库
@@ -46,20 +46,20 @@ cat infra/neo4j/001_constraints.cypher | docker compose -f infra/docker-compose.
 cat infra/neo4j/002_predicates.cypher | docker compose -f infra/docker-compose.yml exec -T neo4j \
   cypher-shell -u neo4j -p qarecorder123 -f -
 
-# 6. 冒烟检查
-bun run smoke
+# 6. 冒烟检查（临时写入数据库验证级联，测试数据始终回滚）
+uv run --frozen --directory infra python scripts/smoke.py
 ```
 
 ## 可用命令
 
 | 命令 | 说明 |
 | --- | --- |
-| `bun run validate` | 静态校验 OpenAPI 结构与 SQL 迁移语法，不依赖任何服务 |
-| `bun run migrate` | 按序应用 `infra/migrations`，幂等，已应用的跳过 |
-| `bun run smoke` | 检查四服务连通性、迁移状态、Qdrant 集合、级联删除语义 |
+| `uv run --frozen --directory infra python scripts/migrate.py` | 按序应用 `infra/migrations`，幂等，每份迁移与执行记录原子提交 |
+| `uv run --frozen --directory infra python scripts/smoke.py` | 检查四服务连通性、全部迁移状态、Qdrant 集合、级联删除语义 |
+| `uv run --frozen --directory infra python -m unittest discover -s scripts -p "test_*.py" -v` | 基础设施工具隔离单元测试，无需外部服务 |
 | `bun run gen:client` | 从 OpenAPI 生成 TS 类型到 `api/generated/`；CI 会校验生成物与契约同步 |
 
-`bun run validate` 可在没有 Docker 的环境下运行，CI 与本地提交前都该跑。
+`bun run migrate` / `bun run smoke` 保留为上述 uv 命令的快捷入口。工具优先读取根目录 `.env`，不存在时读取 `infra/.env`，不覆盖进程环境变量。执行迁移或冒烟前请确认目标数据库；冒烟测试会消耗自增序列值，但不会保留测试记录。OpenAPI / SQL 静态校验脚本已移除；CI 保留客户端生成物同步检查和真实数据库迁移、冒烟验证。
 
 ## 本地试用（无需 Docker）
 
@@ -134,7 +134,7 @@ uv run python dev_local.py   # 监听 127.0.0.1:8000，token=dev-token
 
 | 里程碑 | 设计 | 代码 |
 | --- | --- | --- |
-| M0 工程基座 | 完成 | 完成：compose、10 份迁移、Qdrant/Neo4j 初始化、校验脚本、CI 三个 job；`tests/test_contract.py` 保证「契约里有的路由，实现必须有」 |
+| M0 工程基座 | 完成 | 完成：compose、10 份迁移、Qdrant/Neo4j 初始化、Python 基础设施工具、CI 三个 job；`tests/test_contract.py` 保证「契约里有的路由，实现必须有」 |
 | M1 转写闭环 | 完成 | 主体完成：分片上传、解码、VAD、切句、ASR、队列、回放、波形；长录音按窗口流式解码（内存不随录音时长增长）。**说话人标签未产出**（属 M2 diarization），评测待真实录音标注 |
 | M2 声纹 | 完成 | 部分实现：说话人 CRUD（含占位转正）、合并、声纹样本读写。声纹提取与聚类未开始 |
 | M3 知识库 | 完成 | 部分实现：向量+术语两路召回、时间衰减、中文时间意图、`/v1/search`；术语表与标签 CRUD、按标签定位到句。图召回、rerank 未做 |

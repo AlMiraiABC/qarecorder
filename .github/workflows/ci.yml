@@ -21,8 +21,6 @@ jobs:
           python-version: "3.12"
       - name: 安装依赖（锁文件必须与 package.json 一致）
         run: bun install --frozen-lockfile
-      - name: OpenAPI 与 SQL 校验
-        run: bun run validate
       - name: 生成客户端类型
         run: bun run gen:client
       - name: 检查生成物是否与契约同步
@@ -93,27 +91,24 @@ jobs:
           --health-retries 30
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.13"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
           cache-dependency-glob: infra/uv.lock
-      - name: 安装依赖
-        run: bun install --frozen-lockfile
+      - name: 安装基础设施工具依赖
+        run: uv sync --frozen --directory infra
+
+      - name: 基础设施工具单元测试
+        run: uv run --frozen --directory infra python -m unittest discover -s scripts -p "test_*.py" -v
 
       - name: 准备环境变量
         run: cp infra/.env.example .env
 
       - name: 应用迁移
-        run: bun run migrate
+        run: uv run --frozen --directory infra python scripts/migrate.py
 
       - name: 重复应用迁移（验证幂等）
-        run: bun run migrate
+        run: uv run --frozen --directory infra python scripts/migrate.py
 
       - name: 初始化 Qdrant
         run: uv run --frozen --directory infra python scripts/init_qdrant.py
@@ -131,4 +126,4 @@ jobs:
           echo "MinIO 未就绪" && exit 1
 
       - name: 冒烟检查
-        run: bun run smoke
+        run: uv run --frozen --directory infra python scripts/smoke.py

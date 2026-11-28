@@ -11,7 +11,7 @@ QARecorder 是智能自动语音记录工具，主要链路为录音、转写、
 | `apps/server/` | Python FastAPI 服务端，包含本地演示入口 |
 | `api/` | OpenAPI 契约、客户端接入说明和生成的 TypeScript 类型 |
 | `infra/` | 本地开发环境、数据库迁移及服务初始化 |
-| `scripts/` | OpenAPI / SQL 校验、迁移执行和冒烟检查 |
+| `infra/scripts/` | uv 管理的 Python 迁移执行、初始化和冒烟检查 |
 | `docs/` | 架构、工作流、隐私约束及里程碑设计 |
 | `tools/` | 可直接在浏览器打开的本地调试页面 |
 | `experiments/` | 一次性技术验证，不属于产品代码 |
@@ -35,14 +35,14 @@ QARecorder 是智能自动语音记录工具，主要链路为录音、转写、
 
 ```bash
 bun install
-bun run validate
+bun run gen:client
 ```
 
 常用脚本如下：
 
 | 命令 | 作用 | 前置条件 |
 | --- | --- | --- |
-| `bun run validate` | 校验 OpenAPI 结构和 SQL 迁移语法 | 不需要 Docker 或外部服务 |
+| `uv run --frozen --directory infra python -m unittest discover -s scripts -p "test_*.py" -v` | 基础设施工具单元测试 | 不需要 Docker 或外部服务 |
 | `bun run migrate` | 按序应用数据库迁移 | 需要配置并运行目标数据库 |
 | `bun run smoke` | 检查服务连通性、迁移状态和数据服务 | 需要完整本地依赖服务 |
 | `bun run gen:client` | 从 OpenAPI 生成 `api/generated/` 中的 TypeScript 类型 | 修改契约后执行 |
@@ -67,7 +67,7 @@ uv run python dev_local.py
 1. 先查看目标代码、相关测试，以及 `docs/`、`api/` 中对应的设计或契约；确认功能当前的实现状态。
 2. 查找并沿用现有模块边界、命名、错误处理和测试模式。优先做满足需求的最小改动，不顺手重构无关代码。
 3. API 变更以 `api/openapi.yaml` 为契约来源；若契约变化，检查并重新生成对应客户端类型，不要手工制造与契约不一致的生成文件。
-4. 为行为变更补充针对性测试。先运行覆盖改动的最小检查；服务端测试从 `apps/server/` 执行 `uv run pytest`，Python 静态检查可用 `uv run ruff check .` 和 `uv run mypy src`。涉及根目录契约或迁移时，在仓库根目录运行 `bun run validate`。
+4. 为行为变更补充针对性测试。先运行覆盖改动的最小检查；服务端测试从 `apps/server/` 执行 `uv run pytest`，Python 静态检查可用 `uv run ruff check .` 和 `uv run mypy src`。涉及契约时运行 `bun run gen:client` 并检查生成物；涉及基础设施工具时运行上表的 uv 单元测试。迁移执行与冒烟检查使用 `uv run --frozen --directory infra python scripts/migrate.py` / `scripts/smoke.py`，仅在确认目标数据库后执行。OpenAPI / SQL 静态校验脚本已移除。
 5. 报告实际修改内容和实际运行过的验证；若测试未运行或因环境受阻，明确说明原因，不要声称验证通过。
 6. **Git 提交由 Agent 主动完成**：每完成一个可验证的功能点（测试通过、lint 与类型检查干净），自行 `git add` 并提交，不需要等待用户指令。约定：
    - 一个提交只做一件事，提交信息说明**为什么**改，而不只是改了什么
