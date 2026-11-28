@@ -5,6 +5,10 @@ description = "一次性 ASR 技术验证脚本"
 requires-python = ">=3.10"
 
 [project.optional-dependencies]
+yamnet = [
+    "numpy>=1.26",
+    "tensorflow>=2.16,<2.21",
+]
 openai = [
     "soundfile>=0.12.1",
     "requests>=2.32",
