@@ -11,7 +11,6 @@ import urllib.request
 import wave
 from pathlib import Path
 
-import numpy as np
 from evaluate import evaluate_transcript_text, transcript_from_segments
 
 MODEL_URL = "https://tfhub.dev/google/yamnet/1?tf-hub-format=compressed"
@@ -69,6 +68,7 @@ def reference_text(data: dict) -> str:
 
 
 def prepare(args) -> None:
+    import numpy as np
     from qarecorder.audio.segment import normalize_spans
     from qarecorder.audio.vad import SileroVad
 
@@ -102,6 +102,7 @@ def prepare(args) -> None:
 
 
 def classify(args) -> None:
+    import numpy as np
     import tensorflow as tf
 
     model_dir = args.out / "yamnet-model"
@@ -146,6 +147,7 @@ def classify(args) -> None:
 
 
 def recognize(args) -> None:
+    import numpy as np
     import torch
     from qwen_asr import Qwen3ASRModel
 
