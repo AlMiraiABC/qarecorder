@@ -1,0 +1,16 @@
+{
+  "python-envs.defaultEnvManager": "ms-python.python:venv",
+  "python-envs.defaultPackageManager": "ms-python.python:uv",
+  "python-envs.inlineScripts.enabled": true,
+  "python-envs.pythonProjects": [
+    {
+      "path": "apps/server"
+    },
+    {
+      "path": "infra"
+    },
+    {
+      "path": "experiments/asr-spike"
+    }
+  ]
+}
