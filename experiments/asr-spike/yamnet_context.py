@@ -39,6 +39,18 @@ def make_context(events: list[dict]) -> str:
     )
 
 
+def make_context_v2(events: list[dict]) -> str:
+    labels = {e["label"] for e in events if e["score"] >= 0.2}
+    descriptions = []
+    if "Speech" in labels:
+        descriptions.append("有人说话")
+    if "Music" in labels:
+        descriptions.append("可能有背景音乐")
+    if not descriptions:
+        return ""
+    return "音频背景：" + "，".join(descriptions) + "。"
+
+
 def reference_text(data: dict) -> str:
     rows = [
         r
@@ -139,6 +151,13 @@ def recognize(args) -> None:
 
     data = read_json(args.out / "contexts.json")
     pcm = np.load(args.out / "pcm.npy")
+    if hashlib.sha256(pcm.tobytes()).hexdigest() != data["inputPcmSha256"]:
+        raise ValueError("PCM hash does not match saved contexts")
+    arms = [args.arm] if args.arm else ["control", "yamnet"]
+    for arm in arms:
+        target = args.out / f"{arm}-prediction.json"
+        if target.exists():
+            raise FileExistsError(f"Refusing to overwrite {target}")
     torch.manual_seed(0)
     model = Qwen3ASRModel.from_pretrained(
         "Qwen/Qwen3-ASR-1.7B",
@@ -149,16 +168,20 @@ def recognize(args) -> None:
         forced_aligner="Qwen/Qwen3-ForcedAligner-0.6B",
         forced_aligner_kwargs={"dtype": torch.float32, "device_map": "cpu"},
     )
-    for arm in ("control", "yamnet"):
+    for arm in arms:
         target = args.out / f"{arm}-prediction.json"
-        if target.exists():
-            raise FileExistsError(f"Refusing to overwrite {target}")
         started = time.perf_counter()
         segments = []
         windows = []
         for i, window in enumerate(data["windows"]):
             a, b = window["startMs"], window["endMs"]
-            context = window["context"] if arm == "yamnet" else ""
+            context = (
+                make_context_v2(window["events"])
+                if arm == "yamnet-v2"
+                else window["context"]
+                if arm == "yamnet"
+                else ""
+            )
             result = model.transcribe(
                 audio=(pcm[a * 16 : b * 16], 16000),
                 context=context,
@@ -187,11 +210,14 @@ def recognize(args) -> None:
 def compare(args) -> None:
     reference = reference_text(read_json(args.reference))
     results = {}
-    for arm, path in [
+    predictions = [
         ("historical", args.baseline),
         ("control", args.out / "control-prediction.json"),
         ("yamnet", args.out / "yamnet-prediction.json"),
-    ]:
+    ]
+    if args.arm == "yamnet-v2":
+        predictions.append(("yamnet-v2", args.out / "yamnet-v2-prediction.json"))
+    for arm, path in predictions:
         pred = read_json(path)
         text = transcript_from_segments(pred["segments"], (0, 300000))
         results[arm] = {
@@ -206,7 +232,12 @@ def compare(args) -> None:
         == results["control"]["inputPcmSha256"],
         "contextCerDelta": results["yamnet"]["cer"] - results["control"]["cer"],
     }
-    write_json(args.out / "comparison.json", report)
+    if args.arm == "yamnet-v2":
+        report["contextV2CerDelta"] = (
+            results["yamnet-v2"]["cer"] - results["control"]["cer"]
+        )
+    filename = "comparison-v2.json" if args.arm == "yamnet-v2" else "comparison.json"
+    write_json(args.out / filename, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
@@ -215,6 +246,7 @@ def main() -> None:
     parser.add_argument(
         "phase", choices=["prepare", "classify", "recognize", "compare"]
     )
+    parser.add_argument("--arm", choices=["control", "yamnet", "yamnet-v2"])
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--reference", type=Path)

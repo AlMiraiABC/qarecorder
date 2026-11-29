@@ -1,5 +1,23 @@
 import pytest
-from yamnet_context import make_context, reference_text
+from yamnet_context import make_context, make_context_v2, reference_text
+
+
+@pytest.mark.parametrize(
+    ("events", "expected"),
+    [
+        ([{"label": "Speech", "score": 0.8}], "音频背景：有人说话。"),
+        (
+            [{"label": "Speech", "score": 0.8}, {"label": "Music", "score": 0.2}],
+            "音频背景：有人说话，可能有背景音乐。",
+        ),
+        ([{"label": "Music", "score": 0.19}], ""),
+        ([{"label": "Unknown", "score": 0.9}], ""),
+    ],
+)
+def test_v2_context_is_concise_and_only_uses_supported_confident_events(
+    events, expected
+):
+    assert make_context_v2(events) == expected
 
 
 def test_context_only_uses_confident_audio_labels():
