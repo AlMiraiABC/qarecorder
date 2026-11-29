@@ -89,5 +89,7 @@ ignore_missing_imports = true
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# 测试也导入根目录的导出脚本，不依赖 pytest 启动方式隐式添加当前目录。
+pythonpath = ["."]
 addopts = "-q"
 markers = ["integration: 需要外部进程（moto / 嵌入式 PostgreSQL），无 Docker 也能跑"]
