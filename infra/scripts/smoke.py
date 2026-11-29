@@ -41,7 +41,8 @@ def neo4j_check(url: str) -> str:
 
 
 def minio_check(url: str) -> str:
-    with urlopen(f"{url}/minio/health/live", timeout=TIMEOUT):
+    health_url = env("S3_HEALTH_URL", f"{url}/minio/health/live")
+    with urlopen(health_url, timeout=TIMEOUT):
         return "healthy"
 
 

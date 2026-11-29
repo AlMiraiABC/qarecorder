@@ -51,6 +51,28 @@ class MigrationTests(unittest.TestCase):
 
 
 class SmokeTests(unittest.TestCase):
+    def test_s3_health_uses_override_or_legacy_minio_endpoint(self):
+        for config, expected in (
+            ({}, "http://storage:9000/minio/health/live"),
+            ({"S3_HEALTH_URL": "http://rustfs:9000/health/ready"},
+             "http://rustfs:9000/health/ready"),
+        ):
+            with (
+                self.subTest(config=config),
+                patch.dict(os.environ, config, clear=True),
+                patch.object(smoke, "urlopen") as request,
+            ):
+                self.assertEqual(smoke.minio_check("http://storage:9000"), "healthy")
+                request.assert_called_once_with(expected, timeout=smoke.TIMEOUT)
+
+    def test_s3_health_failure_is_not_hidden(self):
+        with (
+            patch.dict(os.environ, {"S3_HEALTH_URL": "http://rustfs:9000/health/ready"}),
+            patch.object(smoke, "urlopen", side_effect=OSError("not ready")),
+            self.assertRaisesRegex(OSError, "not ready"),
+        ):
+            smoke.minio_check("http://storage:9000")
+
     def test_missing_migration_is_not_accepted(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

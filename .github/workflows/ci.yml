@@ -105,17 +105,21 @@ jobs:
       - name: 初始化 Qdrant
         run: uv run --frozen --directory infra python scripts/init_qdrant.py
 
-      - name: 启动 MinIO
+      - name: 启动 S3（RustFS）
         run: |
-          docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=qarecorder \
-            -e MINIO_ROOT_PASSWORD=qarecorder123 \
-            minio/minio:latest server /data
+          docker run -d --name rustfs -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=qarecorder \
+            -e RUSTFS_SECRET_KEY=qarecorder123 \
+            -e RUSTFS_VOLUMES=/data \
+            rustfs/rustfs:latest
           for i in $(seq 1 30); do
-            if curl -fsS http://localhost:9000/minio/health/live >/dev/null; then exit 0; fi
+            if curl -fsS --max-time 5 http://localhost:9000/health/ready >/dev/null; then exit 0; fi
             sleep 2
           done
-          echo "MinIO 未就绪" && exit 1
+          docker logs rustfs
+          echo "RustFS 未就绪" && exit 1
 
       - name: 冒烟检查
+        env:
+          S3_HEALTH_URL: http://localhost:9000/health/ready
         run: uv run --frozen --directory infra python scripts/smoke.py

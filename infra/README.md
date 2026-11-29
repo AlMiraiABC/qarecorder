@@ -49,6 +49,11 @@ docker compose ps
 
 等待 PostgreSQL、Qdrant、Neo4j、MinIO 就绪。服务定义见 [docker-compose.yml](docker-compose.yml)。
 
+CI 的集成冒烟使用 RustFS 作为 S3 测试后端，不要求与实际部署的 S3 服务一致；本地 Compose 配置保持不变。
+[smoke.py](scripts/smoke.py) 默认检查 `${MINIO_URL}/minio/health/live`（`MINIO_URL` 默认为 `http://localhost:9000`）。
+使用 RustFS 时，将 `S3_HEALTH_URL` 设置为 `http://localhost:9000/health/ready`，覆盖 S3 健康检查的完整 URL。
+该检查只验证服务就绪，不代表已验证 S3 读写兼容性。
+
 ### 2. 应用 PostgreSQL 迁移
 
 ```powershell
