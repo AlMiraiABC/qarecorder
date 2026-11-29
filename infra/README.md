@@ -20,6 +20,54 @@ uv sync --frozen
 
 `uv sync --frozen` 按 [uv.lock](uv.lock) 安装依赖，不重新解析版本。依赖定义见 [pyproject.toml](pyproject.toml)，包括 PostgreSQL 客户端驱动 `psycopg[binary]`、`python-dotenv` 和 `qdrant-client`。
 
+## VS Code Dev Container（uv + RustFS）
+
+仓库另提供 [.devcontainer/docker-compose.yml](../.devcontainer/docker-compose.yml)，供 VS Code 的 **Dev Containers: Reopen in Container** 使用；入口配置见 [devcontainer.json](../.devcontainer/devcontainer.json)。它不替换本目录原有的 MinIO Compose。
+
+该环境使用 Ubuntu 24.04 Dev Container 基础镜像，通过 uv Feature 安装 Astral uv，以及 PostgreSQL 16、Neo4j 5.26、Qdrant 1.12.4 和 RustFS。VS Code 以非 root 的 `vscode` 用户连接；创建后先修正缓存与虚拟环境卷的归属，再通过 uv 安装 Python 3.11。开发容器挂载仓库到 `/workspaces/QARecorder`，通过 Compose 服务名连接依赖。数据库、对象、模型缓存、uv 缓存和 Python 环境使用命名卷持久化；Python 环境放在容器内，避免复用 Windows 工作区的 `.venv`。`UV_PYTHON=3.11` 固定开发解释器，下载的 Python 保存在 `/opt/venvs/python`；uv 与 Hugging Face 缓存位于 `/home/vscode/.cache` 下。
+
+宿主机需安装 Docker Desktop（Linux containers）和 VS Code Dev Containers 扩展。切换镜像或 Features 后执行 **Dev Containers: Rebuild and Reopen in Container**，以安装 uv 并运行初始化。也可以在仓库根目录先启动 Compose 服务（**单独执行 Compose 不会安装 uv Feature，也不会执行 Python 安装或卷权限初始化**）：
+
+```powershell
+docker compose -f .devcontainer\docker-compose.yml up -d
+docker compose -f .devcontainer\docker-compose.yml ps
+```
+
+首次进入开发容器后，在仓库根目录的 **Linux 终端** 执行（依赖安装可能下载较大的 PyTorch 包）：
+
+```bash
+uv sync --frozen --extra dev --directory apps/server
+UV_PROJECT_ENVIRONMENT=/opt/venvs/infra uv sync --frozen --directory infra
+# 以下命令只应对该本地开发库执行。
+UV_PROJECT_ENVIRONMENT=/opt/venvs/infra uv run --frozen --directory infra python scripts/migrate.py
+UV_PROJECT_ENVIRONMENT=/opt/venvs/infra uv run --frozen --directory infra python scripts/init_qdrant.py
+UV_PROJECT_ENVIRONMENT=/opt/venvs/infra uv run --frozen --directory infra python scripts/smoke.py
+```
+
+Neo4j 初始化仍需单独执行；在宿主机仓库根目录运行：
+
+```powershell
+Get-Content infra\neo4j\001_constraints.cypher | docker compose -f .devcontainer\docker-compose.yml exec -T neo4j cypher-shell -u neo4j -p qarecorder123 -f -
+Get-Content infra\neo4j\002_predicates.cypher | docker compose -f .devcontainer\docker-compose.yml exec -T neo4j cypher-shell -u neo4j -p qarecorder123 -f -
+```
+
+服务地址与本地开发凭据如下（**仅限本机开发，不可用于生产**）：
+
+| 服务 | 宿主机地址 | 开发容器地址 | 用户 / 密码 |
+| --- | --- | --- | --- |
+| PostgreSQL | `localhost:5432` | `postgres:5432` | `qarecorder` / `qarecorder`，数据库 `qarecorder` |
+| Neo4j Browser / Bolt | `http://localhost:7474` / `bolt://localhost:7687` | `http://neo4j:7474` / `bolt://neo4j:7687` | `neo4j` / `qarecorder123` |
+| Qdrant HTTP / gRPC | `localhost:6333` / `localhost:6334` | `qdrant:6333` / `qdrant:6334` | 无认证 |
+| RustFS S3 / Console | `http://localhost:9000` / `http://localhost:9001` | `http://rustfs:9000` / `http://rustfs:9001` | `qarecorder` / `qarecorder123` |
+
+端口仅绑定宿主机 `127.0.0.1`。不要同时启动本目录的 Compose，两者使用相同宿主机端口，但项目名和数据卷独立。
+
+RustFS 启动后先访问 Console 创建 `audio` bucket。开发容器已设置 `S3_ENDPOINT`、S3 凭据和冒烟检查使用的 `S3_HEALTH_URL`；RustFS 仅按容器已启动等待，执行初始化前需确认 `http://localhost:9000/health/ready` 已就绪。服务端现有 [health.py](../apps/server/src/qarecorder/api/health.py) 仍请求 MinIO 专属健康路径，接 RustFS 时 `/healthz` 可能报告 `minio: down`；这不代表已验证或否定 S3 读写兼容性。
+
+Qdrant 初始化维度设为 `512`，与开发容器默认模型 `BAAI/bge-small-zh-v1.5` 匹配。更换模型时同步调整维度，并按已有集合迁移流程处理，勿直接覆盖已有数据。
+
+此配置只准备开发环境，不自动启动 API、下载模型或执行迁移。RustFS 沿用 CI 的 `latest` 镜像标签，升级前应确认兼容性；其余服务沿用原有基础设施版本。关闭环境可运行 `docker compose -f .devcontainer\docker-compose.yml down`，命名卷保留；不要加 `-v`，除非明确要永久删除这些开发数据。
+
 ## 配置加载规则
 
 [migrate.py](scripts/migrate.py) 和 [smoke.py](scripts/smoke.py) 按以下顺序读取配置：

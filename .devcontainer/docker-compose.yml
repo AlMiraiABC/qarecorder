@@ -1,0 +1,122 @@
+name: qarecorder-dev
+
+services:
+  devcontainer:
+    image: mcr.microsoft.com/devcontainers/base:ubuntu-24.04
+    command: sleep infinity
+    working_dir: /workspaces/QARecorder
+    init: true
+    environment:
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_USER: qarecorder
+      PG_PASSWORD: qarecorder
+      PG_DB: qarecorder
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_VECTOR_SIZE: "512"
+      # NEO4J_URL: http://neo4j:7474
+      # NEO4J_USER: neo4j
+      # NEO4J_PASSWORD: qarecorder123
+      MINIO_URL: http://rustfs:9000
+      S3_ENDPOINT: http://rustfs:9000
+      S3_HEALTH_URL: http://rustfs:9000/health/ready
+      S3_ACCESS_KEY: qarecorder
+      S3_SECRET_KEY: qarecorder123
+      S3_BUCKET: audio
+      S3_REGION: us-east-1
+      EMBEDDING_MODEL: BAAI/bge-small-zh-v1.5
+      SEARCH_VECTOR_STORE: qdrant
+      UV_LINK_MODE: copy
+      UV_PROJECT_ENVIRONMENT: /opt/venvs/server
+      UV_PYTHON: "3.11"
+      UV_PYTHON_INSTALL_DIR: /opt/venvs/python
+      TZ: UTC
+    volumes:
+      - ..:/workspaces/QARecorder:cached
+      - uv-cache:/home/vscode/.cache/uv
+      - python-venvs:/opt/venvs
+      - model-cache:/home/vscode/.cache/huggingface
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # neo4j:
+      #   condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: qarecorder
+      POSTGRES_PASSWORD: qarecorder
+      POSTGRES_DB: qarecorder
+      TZ: UTC
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # neo4j:
+  #   image: neo4j:5.26-community
+  #   environment:
+  #     NEO4J_AUTH: neo4j/qarecorder123
+  #     NEO4J_server_memory_heap_initial__size: 512m
+  #     NEO4J_server_memory_heap_max__size: 1g
+  #     NEO4J_server_memory_pagecache_size: 512m
+  #   ports:
+  #     - "127.0.0.1:7474:7474"
+  #     - "127.0.0.1:7687:7687"
+  #   volumes:
+  #     - neo4j-data:/data
+  #     - neo4j-logs:/logs
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "cypher-shell -a bolt://localhost:7687 -u neo4j -p \"$${NEO4J_AUTH#*/}\" 'RETURN 1;' >/dev/null"]
+  #     interval: 10s
+  #     timeout: 10s
+  #     start_period: 30s
+  #     retries: 30
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "bash", "-c", ":> /dev/tcp/127.0.0.1/6333"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: qarecorder
+      RUSTFS_SECRET_KEY: qarecorder123
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - rustfs-data:/data
+
+volumes:
+  pg-data:
+  # neo4j-data:
+  # neo4j-logs:
+  qdrant-data:
+  rustfs-data:
+  uv-cache:
+  python-venvs:
+  model-cache:
