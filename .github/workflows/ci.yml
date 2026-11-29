@@ -14,8 +14,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: 评测脚本单元测试
-        # 这些单元测试只用标准库，不需要 uv 环境；若将来引入第三方依赖，改成
-        # `uv run --frozen --directory experiments/asr-spike pytest`
+        # 实验目录测试仅允许使用标准库 unittest，且必须通过本 validate 作业。
+        # 被测模块不得在导入时要求第三方依赖；完整约束见 experiments/asr-spike/README.md。
         run: python3 -m unittest discover -s experiments/asr-spike -p "test_*.py" -v
 
   server:

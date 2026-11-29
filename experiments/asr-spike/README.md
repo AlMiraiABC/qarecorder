@@ -16,6 +16,28 @@
 
 所以先花 1–3 天拿到数据，再决定要不要按 4 周的 M1 投入。
 
+## 单元测试约束
+
+本目录的测试仅允许使用 Python 标准库 `unittest`，不得依赖 pytest 或其他第三方测试框架。
+测试文件使用 `test_*.py` 命名，测试用例继承 `unittest.TestCase`；参数化场景使用 `subTest`，异常断言使用 `assertRaises`。
+
+测试及其导入的模块必须在未安装第三方依赖的环境中运行，不得要求外部服务、GPU、模型下载或真实音频数据。
+实验运行所需的 NumPy、TensorFlow 等依赖应在实际使用它们的函数中延迟导入，避免影响纯逻辑测试的收集与执行。
+
+新增或修改测试后，必须通过 [CI 工作流](../../.github/workflows/ci.yml) 的 `validate` 作业。在仓库根目录执行相同检查：
+
+```powershell
+python -m unittest discover -s experiments\asr-spike -p "test_*.py" -v
+```
+
+可增加 `-S` 禁用第三方 site-packages，确认测试仅依赖标准库：
+
+```powershell
+python -S -m unittest discover -s experiments\asr-spike -p "test_*.py" -v
+```
+
+此约束仅适用于本目录，不改变服务端的 pytest 测试方式。
+
 ## 环境准备
 
 `evaluate.py` 和 `mock` 后端只用标准库，零依赖可直接运行。实验后端保留 `mock` 和 `openai`；调用自建 OpenAI 兼容服务需要安装 `openai` extra。环境需要 Python 3.10+ 和 uv：
