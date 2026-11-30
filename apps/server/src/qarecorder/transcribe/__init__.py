@@ -1,6 +1,7 @@
 """转写：ASR、切句与管线。"""
 
 from .asr import Asr, FakeAsr
+from .factory import create_asr
 from .pipeline import (
     SttDraft,
     slice_pcm,
@@ -19,6 +20,7 @@ __all__ = [
     "Utterance",
     "Word",
     "audio_duration_ms",
+    "create_asr",
     "slice_pcm",
     "split_sentences",
     "transcribe_audio",

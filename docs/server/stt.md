@@ -37,7 +37,11 @@ VAD 段不必是句级，它只是 ASR 的上下文窗口；按句切分由 ASR 
 
 *建议声音和文本对齐*：要求模型返回词级时间戳。模型不提供时用强制对齐补齐，不使用按字数均分的估算。
 
-正式识别后端：Qwen3-ASR-1.7B；词级时间戳由 Qwen3-ForcedAligner-0.6B 强制对齐产生，不按文字长度估算。
+正式识别模型：Qwen3-ASR-1.7B；默认使用 PyTorch 后端，也可通过 `ASR_BACKEND=onnx` 选择实验性 ONNX 后端。
+ONNX 后端分别运行 encoder、decoder prefill 和 decoder step，显式配置 Execution Provider；
+模型目录、FP32/int4 变体、EP 及下载配置见 [服务端运行说明](../../apps/server/README.md#onnx-asr跨硬件实验后端)。
+词级时间戳仍由 CPU 上的 PyTorch Qwen3-ForcedAligner-0.6B 强制对齐产生，不按文字长度估算。
+ONNX ASR 尚未通过完整模型、真实录音和多硬件验收，不代表已移除 PyTorch 依赖。
 
 实现状态：正式入口和两个开发入口均使用 Qwen3-ASR。项目环境已验证 GPU 识别 + CPU 强制对齐，32.5 秒样例经 VAD 后产出 8 句真实毫秒时间戳；这只是链路验证，不代表真实录音质量验收通过。自动说话人分离仍未实现，Qwen 的质量需按 [M1 评测](../plan/M1.md#评测) 使用独立标注重新评估。
 

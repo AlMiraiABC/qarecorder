@@ -53,7 +53,7 @@ from qarecorder.repositories import (
 )
 from qarecorder.retrieval import FastEmbedEmbedder, InMemoryVectorIndex, SearchService
 from qarecorder.storage import FileStore
-from qarecorder.transcribe import Qwen3Asr
+from qarecorder.transcribe import create_asr
 from qarecorder.worker import TranscriptionWorker
 
 HOST = "127.0.0.1"
@@ -214,12 +214,7 @@ async def build() -> tuple[Any, list[Any], Any]:
         stt_repo=stt_repo,
         jobs=PgTranscriptionJobRepo(pool),
         store=store,
-        asr=Qwen3Asr(
-            settings.asr_model,
-            aligner_name=settings.asr_aligner_model,
-            device=settings.asr_device,
-            compute_type=settings.asr_compute_type,
-        ),
+        asr=create_asr(settings),
         vad=SileroVad(min_silence_ms=settings.vad_min_silence_ms),
         search=search_service,
         purge_tasks=purge_tasks,

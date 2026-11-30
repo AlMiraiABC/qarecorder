@@ -105,6 +105,68 @@ uv run python dev_pg.py
 GPU 加速仅针对 ASR，不代表检索向量模型、VAD 或强制对齐也使用 GPU。
 CUDA 初始化或推理失败会保留错误，不会静默切回 CPU。
 
+### ONNX ASR（跨硬件实验后端）
+
+三个入口均支持 `ASR_BACKEND=onnx`。默认仍为 `pytorch`，以免尚未验收的后端改变已有部署。
+ONNX 后端只迁移语音识别；ForcedAligner 仍单独在 CPU 上使用 PyTorch，不加载 PyTorch ASR 权重。
+因此当前还不能移除 PyTorch，也不代表完整语音链路已运行在 NPU 上。
+
+使用 [andrewleech 的 1.7B 导出](https://huggingface.co/andrewleech/qwen3-asr-1.7b-onnx)，
+下载修订固定为 `df916193ac67e59347769891a21e10d81d12acdd`。一个目录必须同时包含：
+
+- `encoder.onnx`、`decoder_init.onnx`、`decoder_step.onnx`；分别负责编码、prefill、携带 KV cache 的逐 token 解码。
+- `decoder_weights.data`（两个 decoder 引用的外部权重）。
+- `embed_tokens.bin`、`config.json`、`tokenizer.json`、`preprocessor_config.json`。
+
+`ASR_ONNX_QUANTIZATION=int4` 时，三个 ONNX 文件使用 `.int4.onnx` 后缀，外部权重为
+`decoder_weights.int4.data`；其他文件不变。encoder 的 `.int4` 文件名不代表其权重已量化。
+只选择一个完整变体，不要混用 FP32 与 int4 的图和权重，也不要下载整个仓库中的重复压缩包。
+
+```powershell
+$env:ASR_BACKEND = "onnx"
+$env:ASR_ONNX_DIR = "E:\Models\qwen3-asr-1.7b-onnx"
+$env:ASR_ONNX_QUANTIZATION = "fp32"
+$env:ASR_ONNX_PROVIDERS = '["CPUExecutionProvider"]'
+uv run python dev_local.py
+```
+
+没有本地目录时，可清空 `ASR_ONNX_DIR` 并显式设置 `ASR_ONNX_DOWNLOAD=true`，
+首次推理只下载固定修订中所选变体的必需文件。模型仍有数 GB，默认不会自动下载。
+`ASR_ONNX_MAX_NEW_TOKENS` 默认 1024；达到上限但没有 EOS 时任务失败，不保存截断文本。
+
+#### Execution Provider 配置
+
+`ASR_ONNX_PROVIDERS` 为有序 JSON 数组，三个 session 都使用同一组 EP 和选项。
+`ASR_ONNX_PROVIDER_OPTIONS` 为按 EP 名称索引的 JSON 对象，例如 CUDA：
+
+```powershell
+$env:ASR_ONNX_PROVIDERS = '["CUDAExecutionProvider","CPUExecutionProvider"]'
+$env:ASR_ONNX_PROVIDER_OPTIONS = '{"CUDAExecutionProvider":{"device_id":"0"}}'
+```
+
+| 硬件 | 可配置 EP | 注意 |
+| --- | --- | --- |
+| CPU | `CPUExecutionProvider` | 仓库默认运行时支持；真实小型图测试覆盖 |
+| NVIDIA | `CUDAExecutionProvider` | 需匹配的 ORT GPU 包、CUDA、cuDNN；cuDNN 不是独立 EP |
+| Intel CPU / GPU / NPU | `OpenVINOExecutionProvider` | 需相应运行时；例如选项 `{"OpenVINOExecutionProvider":{"device_type":"GPU"}}`；NPU 算子和动态形状支持需单独验证 |
+| AMD | `ROCMExecutionProvider` / `MIGraphXExecutionProvider` | 取决于操作系统、驱动和 ORT 构建；ROCm EP 已在上游弃用，不保证新版本仍提供 |
+| Windows GPU | `DmlExecutionProvider` | 需对应运行时；不能据此宣称此模型在所有 GPU 上正确运行 |
+
+运行环境必须实际提供所选 EP；缺失、初始化失败、session 更换 provider 都会明确报错。
+仅显式列出 `CPUExecutionProvider` 才允许 CPU 算子回退；不列出时禁用 CPU 回退，
+不支持的图将失败，而不是静默伪装成硬件加速。EP 初始化成功也不证明所有计算均在加速器执行。
+
+默认依赖安装的是 CPU `onnxruntime`。CUDA/OpenVINO/DirectML 等发行包可能共享
+`onnxruntime` Python 命名空间，不应在同一环境盲目叠装多个发行包；应为目标硬件准备独立部署环境，
+安装或构建对应运行时，并检查 `onnxruntime.get_available_providers()`。
+OpenVINO 上游当前推荐 Plugin EP；此代码接受运行时已注册并可枚举的 EP，**不会自动注册或安装插件**。
+不得直接假设仅安装插件包即可被此后端发现，需按所用 ORT 版本完成注册。
+`uv sync` 会恢复锁定的 CPU 依赖，硬件发行版部署应单独管理，不能在同步后假定 GPU 包仍有效。
+
+当前验证包括真实 ONNX Runtime 执行的小型 encoder/prefill/step 图、预处理与 PyTorch 导出参考的数值对比。
+尚未下载运行完整 1.7B 导出，未完成 CUDA、OpenVINO、AMD 或真实录音质量验收。
+int4 的 `MatMulNBits` 等算子在不同 EP 上支持不同；格式可移植不等于所有硬件直接可用。
+
 ### 转写中断恢复
 
 worker 处理任务时持有 PostgreSQL 任务级会话锁。连接断开后锁自动释放，

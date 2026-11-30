@@ -60,37 +60,42 @@ class Qwen3Asr:
         result = results[0]
         if not result.text.strip():
             return []
-        if result.time_stamps is None or not result.time_stamps.items:
-            raise RuntimeError("Qwen3-ASR 有文本但缺少强制对齐时间戳")
-        words = []
-        previous_start = -1
-        for item in result.time_stamps.items:
-            start, end = float(item.start_time), float(item.end_time)
-            if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end < start:
-                raise RuntimeError("Qwen3-ASR 返回无效强制对齐时间戳")
-            start_ms, end_ms = round(start * 1000), round(end * 1000)
-            if start_ms < previous_start:
-                raise RuntimeError("Qwen3-ASR 强制对齐时间戳未按时间排序")
-            previous_start = start_ms
-            words.append(Word(start_ms=start_ms, end_ms=end_ms, text=item.text))
-        # 对齐器去除标点；按原文顺序回填标点，不改变词的真实对齐时间。
-        cursor = 0
-        restored: list[Word] = []
-        for word in words:
-            token = word.text
-            start = result.text.find(token, cursor)
-            if start < 0 or any(
-                not c.isspace() and unicodedata.category(c)[0] not in {"P", "S"}
-                for c in result.text[cursor:start]
-            ):
-                raise RuntimeError("Qwen3-ASR 原文与强制对齐词不一致")
-            end = start + len(token)
-            while end < len(result.text) and (
-                result.text[end].isspace() or unicodedata.category(result.text[end])[0] in {"P", "S"}
-            ):
-                end += 1
-            restored.append(Word(start_ms=word.start_ms, end_ms=word.end_ms, text=result.text[cursor:end]))
-            cursor = end
-        if result.text[cursor:].strip():
-            raise RuntimeError("Qwen3-ASR 强制对齐遗漏识别原文")
-        return split_sentences(restored)
+        return aligned_utterances(result.text, result.time_stamps)
+
+
+def aligned_utterances(text: str, timestamps: Any) -> list[Utterance]:
+    """Validate real alignment and restore punctuation without estimating times."""
+    if timestamps is None or not timestamps.items:
+        raise RuntimeError("Qwen3-ASR 有文本但缺少强制对齐时间戳")
+    words = []
+    previous_start = -1
+    for item in timestamps.items:
+        start, end = float(item.start_time), float(item.end_time)
+        if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end < start:
+            raise RuntimeError("Qwen3-ASR 返回无效强制对齐时间戳")
+        start_ms, end_ms = round(start * 1000), round(end * 1000)
+        if start_ms < previous_start:
+            raise RuntimeError("Qwen3-ASR 强制对齐时间戳未按时间排序")
+        previous_start = start_ms
+        words.append(Word(start_ms=start_ms, end_ms=end_ms, text=item.text))
+    # 对齐器去除标点；按原文顺序回填标点，不改变词的真实对齐时间。
+    cursor = 0
+    restored: list[Word] = []
+    for word in words:
+        token = word.text
+        start = text.find(token, cursor)
+        if start < 0 or any(
+            not c.isspace() and unicodedata.category(c)[0] not in {"P", "S"}
+            for c in text[cursor:start]
+        ):
+            raise RuntimeError("Qwen3-ASR 原文与强制对齐词不一致")
+        end = start + len(token)
+        while end < len(text) and (
+            text[end].isspace() or unicodedata.category(text[end])[0] in {"P", "S"}
+        ):
+            end += 1
+        restored.append(Word(start_ms=word.start_ms, end_ms=word.end_ms, text=text[cursor:end]))
+        cursor = end
+    if text[cursor:].strip():
+        raise RuntimeError("Qwen3-ASR 强制对齐遗漏识别原文")
+    return split_sentences(restored)

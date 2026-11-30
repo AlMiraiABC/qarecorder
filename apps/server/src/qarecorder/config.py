@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -37,6 +40,13 @@ class Settings(BaseSettings):
     timezone: str = "UTC"
 
     # 转写
+    asr_backend: Literal["pytorch", "onnx"] = "pytorch"
+    asr_onnx_dir: str = ""
+    asr_onnx_download: bool = False
+    asr_onnx_quantization: Literal["fp32", "int4"] = "fp32"
+    asr_onnx_providers: list[str] = ["CPUExecutionProvider"]
+    asr_onnx_provider_options: dict[str, dict[str, str]] = {}
+    asr_onnx_max_new_tokens: int = Field(default=1024, ge=1)
     asr_model: str = "Qwen/Qwen3-ASR-1.7B"
     asr_aligner_model: str = "Qwen/Qwen3-ForcedAligner-0.6B"
     asr_device: str = "cpu"
