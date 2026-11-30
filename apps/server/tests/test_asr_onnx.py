@@ -146,7 +146,7 @@ def test_factory_preserves_pytorch_default_and_accepts_onnx_env(monkeypatch, mod
 
 @pytest.mark.parametrize("provider", [
     "CUDAExecutionProvider", "OpenVINOExecutionProvider", "ROCMExecutionProvider",
-    "MIGraphXExecutionProvider",
+    "MIGraphXExecutionProvider", "DmlExecutionProvider",
 ])
 def test_all_submodels_receive_provider_order_and_options(monkeypatch, model_dir, provider):
     import onnxruntime as ort
@@ -167,6 +167,9 @@ def test_all_submodels_receive_provider_order_and_options(monkeypatch, model_dir
         assert call.kwargs["providers"] == selected
         assert call.kwargs["provider_options"] == [{"device_id": "0"}, {}]
         assert call.kwargs["enable_fallback"] is False
+        session_options = call.kwargs["sess_options"]
+        assert session_options.enable_mem_pattern is (provider != "DmlExecutionProvider")
+        assert session_options.execution_mode == ort.ExecutionMode.ORT_SEQUENTIAL
     assert session.disable_fallback.call_count == 3
 
 

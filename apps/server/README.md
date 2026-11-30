@@ -150,7 +150,7 @@ $env:ASR_ONNX_PROVIDER_OPTIONS = '{"CUDAExecutionProvider":{"device_id":"0"}}'
 | NVIDIA | `CUDAExecutionProvider` | 需匹配的 ORT GPU 包、CUDA、cuDNN；cuDNN 不是独立 EP |
 | Intel CPU / GPU / NPU | `OpenVINOExecutionProvider` | 需相应运行时；例如选项 `{"OpenVINOExecutionProvider":{"device_type":"GPU"}}`；NPU 算子和动态形状支持需单独验证 |
 | AMD | `ROCMExecutionProvider` / `MIGraphXExecutionProvider` | 取决于操作系统、驱动和 ORT 构建；ROCm EP 已在上游弃用，不保证新版本仍提供 |
-| Windows GPU | `DmlExecutionProvider` | 需对应运行时；不能据此宣称此模型在所有 GPU 上正确运行 |
+| Windows GPU | `DmlExecutionProvider` | 需对应运行时；后端自动关闭 memory pattern 并使用顺序执行；不能据此宣称此模型在所有 GPU 上正确运行 |
 
 运行环境必须实际提供所选 EP；缺失、初始化失败、session 更换 provider 都会明确报错。
 仅显式列出 `CPUExecutionProvider` 才允许 CPU 算子回退；不列出时禁用 CPU 回退，

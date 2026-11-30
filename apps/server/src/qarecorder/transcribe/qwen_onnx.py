@@ -47,6 +47,10 @@ def create_sessions(
         ("encoder", "decoder_init", "decoder_step"), artifact_files(quantization)[:3], strict=True
     ):
         options = ort.SessionOptions()
+        if "DmlExecutionProvider" in providers:
+            # DirectML requires sequential execution with memory patterns disabled.
+            options.enable_mem_pattern = False
+            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         # CPU node placement is permitted only when the operator explicitly lists CPU.
         if "CPUExecutionProvider" not in providers:
             options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
