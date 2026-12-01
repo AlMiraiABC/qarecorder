@@ -108,8 +108,9 @@ CUDA 初始化或推理失败会保留错误，不会静默切回 CPU。
 ### ONNX ASR（跨硬件实验后端）
 
 三个入口均支持 `ASR_BACKEND=onnx`。默认仍为 `pytorch`，以免尚未验收的后端改变已有部署。
-ONNX 后端只迁移语音识别；ForcedAligner 仍单独在 CPU 上使用 PyTorch，不加载 PyTorch ASR 权重。
-因此当前还不能移除 PyTorch，也不代表完整语音链路已运行在 NPU 上。
+默认 ForcedAligner 仍单独在 CPU 上使用 PyTorch，不加载 PyTorch ASR 权重。
+对齐后端可独立切换为 ONNX（见下文），预处理仍复用 qwen_asr 的 CPU torch 张量，不能移除 PyTorch，
+也不代表完整语音链路已运行在 NPU 上。
 
 使用 [andrewleech 的 1.7B 导出](https://huggingface.co/andrewleech/qwen3-asr-1.7b-onnx)，
 下载修订固定为 `df916193ac67e59347769891a21e10d81d12acdd`。一个目录必须同时包含：
@@ -166,6 +167,40 @@ OpenVINO 上游当前推荐 Plugin EP；此代码接受运行时已注册并可�
 当前验证包括真实 ONNX Runtime 执行的小型 encoder/prefill/step 图、预处理与 PyTorch 导出参考的数值对比。
 尚未下载运行完整 1.7B 导出，未完成 CUDA、OpenVINO、AMD 或真实录音质量验收。
 int4 的 `MatMulNBits` 等算子在不同 EP 上支持不同；格式可移植不等于所有硬件直接可用。
+
+### ONNX ForcedAligner（独立选择）
+
+`ASR_ALIGNER_BACKEND` 默认 `pytorch`，保留 `ASR_ALIGNER_MODEL` 和原有 CPU float32 行为。
+设为 `onnx` 时，ONNX ASR 和 PyTorch ASR 都可使用项目内适配器
+`qarecorder.transcribe.aligner_onnx.Qwen3OnnxForcedAligner`。PyTorch ASR 保留上游分块与时间偏移处理，
+仅替换其对齐器；不会额外加载 PyTorch 对齐权重，也不会修改 site-packages 或静默回退。
+
+```powershell
+$env:ASR_ALIGNER_BACKEND = "onnx"
+$env:ASR_ALIGNER_ONNX_DIR = "E:\Models\qwen3-forced-aligner-onnx"
+$env:ASR_ALIGNER_ONNX_QUANTIZATION = "q4" # 或 fp32
+$env:ASR_ALIGNER_ONNX_PROVIDERS = '["CPUExecutionProvider"]'
+$env:ASR_ALIGNER_ONNX_PROVIDER_OPTIONS = '{}'
+```
+
+模型 `ASR_ALIGNER_ONNX_MODEL` 默认且目前仅支持
+`valoomba/Qwen3-ForcedAligner-0.6B-ONNX`，下载修订固定为
+`261c9ed100c1b18a4a1fbc488e05625dc9a4ae5c`。本地目录保留仓库结构：
+
+- fp32：`onnx/model.onnx` + `onnx/model.onnx_data`。
+- q4：`onnx/model_q4.onnx`（无外部权重文件）。
+- 两者共享根目录 `config.json`、`preprocessor_config.json`、`tokenizer_config.json`、
+  `tokenizer.json`、`special_tokens_map.json`、`added_tokens.json`、`vocab.json`、`merges.txt`、`chat_template.jinja`。
+
+无本地目录时，需显式设置 `ASR_ALIGNER_ONNX_DOWNLOAD=true`，首次使用才下载固定修订所选变体。
+已有目录不会触发下载；缺失制品、不可用 EP 或推理错误直接失败。EP 的顺序、options、CPU fallback 和
+DirectML 约束与 ASR 相同，但使用独立配置，允许两个模型使用不同设备。q4 的 MatMulNBits 支持须按 EP 实测。
+
+适配器复用已安装 qwen_asr 0.0.6 的音频规范化、processor、文本编码及时间戳解析，仅模型前向走 ORT；
+不使用模型 README 中当前安装版本不支持的 `backend="onnx"` 参数，也不执行远程模型代码。
+可直接调用 `Qwen3OnnxForcedAligner(model_dir=..., quantization="fp32").align(audio=(pcm, 16000), text=..., language="Chinese")`，
+返回与上游一致的结果（秒），产品层继续转换为毫秒。聚焦测试分别执行 fp32/q4 文件选择的小型真 ORT 图，
+并复用上游时间戳解析；这不等于完整模型质量或各硬件验收，真实制品验证须单独运行。
 
 ### 转写中断恢复
 

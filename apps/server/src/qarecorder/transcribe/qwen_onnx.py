@@ -1,4 +1,4 @@
-"""ONNX encoder/prefill/step ASR with standalone PyTorch forced alignment.
+"""ONNX encoder/prefill/step ASR with independently selected forced alignment.
 
 Artifact contract: andrewleech/qwen3-asr-onnx (src/inference.py, prompt.py,
 mel.py), published 1.7B revision below. No upstream model code is executed.
@@ -73,6 +73,7 @@ class Qwen3OnnxAsr:
         provider_options: dict[str, dict[str, str]] | None = None,
         max_new_tokens: int = 1024,
         aligner_name: str = "Qwen/Qwen3-ForcedAligner-0.6B",
+        aligner: Any = None,
     ) -> None:
         if quantization not in {"fp32", "int4"}:
             raise ValueError("ONNX quantization must be fp32 or int4")
@@ -92,7 +93,7 @@ class Qwen3OnnxAsr:
         self._embeddings: Any = None
         self._tokenizer: Any = None
         self._extractor: Any = None
-        self._aligner: Any = None
+        self._aligner: Any = aligner
 
     def _ensure_model(self) -> None:
         if self._sessions:

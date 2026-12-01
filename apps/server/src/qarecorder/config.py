@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     asr_onnx_max_new_tokens: int = Field(default=1024, ge=1)
     asr_model: str = "Qwen/Qwen3-ASR-1.7B"
     asr_aligner_model: str = "Qwen/Qwen3-ForcedAligner-0.6B"
+    asr_aligner_backend: Literal["pytorch", "onnx"] = "pytorch"
+    asr_aligner_onnx_model: str = "valoomba/Qwen3-ForcedAligner-0.6B-ONNX"
+    asr_aligner_onnx_dir: str = ""
+    asr_aligner_onnx_download: bool = False
+    asr_aligner_onnx_quantization: Literal["fp32", "q4"] = "fp32"
+    asr_aligner_onnx_providers: list[str] = ["CPUExecutionProvider"]
+    asr_aligner_onnx_provider_options: dict[str, dict[str, str]] = {}
     asr_device: str = "cpu"
     asr_compute_type: str = "float32"
     vad_min_silence_ms: int = 500

@@ -19,6 +19,7 @@ class Qwen3Asr:
         aligner_name: str = "Qwen/Qwen3-ForcedAligner-0.6B",
         device: str = "cpu",
         compute_type: str = "float32",
+        aligner: Any = None,
     ) -> None:
         if compute_type not in {"float32", "float16", "bfloat16"}:
             raise ValueError("Qwen3-ASR compute_type 必须是 float32、float16 或 bfloat16")
@@ -27,6 +28,7 @@ class Qwen3Asr:
         self.device = device
         self.compute_type = compute_type
         self._model: Any = None
+        self._aligner = aligner
 
     def _ensure_model(self) -> Any:
         if self._model is None:
@@ -39,10 +41,13 @@ class Qwen3Asr:
                 device_map=self.device,
                 max_inference_batch_size=1,
                 max_new_tokens=1024,
-                forced_aligner=self.aligner_name,
+                forced_aligner=self.aligner_name if self._aligner is None else None,
                 # 6GB 显卡优先留给 ASR；强制对齐在 CPU 上执行。
                 forced_aligner_kwargs={"dtype": torch.float32, "device_map": "cpu"},
             )
+            if self._aligner is not None:
+                # Keep upstream chunking and timestamp offsets for long inputs.
+                self._model.forced_aligner = self._aligner
         return self._model
 
     def transcribe(self, pcm: np.ndarray, sample_rate: int) -> list[Utterance]:
