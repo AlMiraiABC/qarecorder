@@ -40,8 +40,10 @@ class _OrtForward:
     def __call__(self, **inputs: Any) -> Any:
         import torch
 
-        feeds = {node.name: inputs[node.name].detach().cpu().numpy()
-                 for node in self.session.get_inputs()}
+        dtypes = {"tensor(int32)": np.int32, "tensor(int64)": np.int64,
+                  "tensor(float)": np.float32}
+        feeds = {node.name: inputs[node.name].detach().cpu().numpy().astype(
+            dtypes[node.type], copy=False) for node in self.session.get_inputs()}
         logits = self.session.run(["logits"], feeds)[0]
         ids = feeds["input_ids"]
         if (logits.ndim != 3 or logits.shape[:2] != ids.shape or logits.shape[2] < 1
@@ -127,7 +129,10 @@ class Qwen3OnnxForcedAligner:
             raise RuntimeError(f"ONNX aligner provider selection changed: {session.get_providers()}")
         expected = {"input_ids": "tensor(int64)", "attention_mask": "tensor(int64)",
                     "input_features": "tensor(float)", "feature_attention_mask": "tensor(int64)"}
-        if ({node.name: node.type for node in session.get_inputs()} != expected
+        actual = {node.name: node.type for node in session.get_inputs()}
+        if actual.get("feature_attention_mask") == "tensor(int32)":
+            expected["feature_attention_mask"] = "tensor(int32)"
+        if (actual != expected
                 or [(node.name, node.type) for node in session.get_outputs()] != [("logits", "tensor(float)")]):
             raise ValueError("Unsupported ONNX aligner schema")
         processor = Qwen3ASRProcessor.from_pretrained(

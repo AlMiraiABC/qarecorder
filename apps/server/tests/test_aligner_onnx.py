@@ -33,7 +33,7 @@ def aligner_dir(tmp_path, monkeypatch):
     value = helper.make_tensor_value_info
     inputs = [value(name, TensorProto.INT64, [1, 6]) for name in ("input_ids", "attention_mask")]
     inputs += [value("input_features", TensorProto.FLOAT, [1, 128, 10]),
-               value("feature_attention_mask", TensorProto.INT64, [1, 10])]
+               value("feature_attention_mask", TensorProto.INT32, [1, 10])]
     logits = np.zeros((1, 6, 16), dtype=np.float32)
     logits[0, np.arange(6), [0, 2, 5, 0, 6, 10]] = 10
     node = helper.make_node("Constant", [], ["logits"], value=numpy_helper.from_array(logits))
