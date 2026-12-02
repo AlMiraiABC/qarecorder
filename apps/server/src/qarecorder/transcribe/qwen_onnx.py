@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 
+from .ort import run_session
 from .qwen import aligned_utterances
 from .split import Utterance
 
@@ -42,6 +43,8 @@ def create_sessions(
         raise ValueError(f"Unavailable ONNX providers: {sorted(unavailable)}; available: {ort.get_available_providers()}")
     if set(provider_options) - set(providers):
         raise ValueError("ONNX provider options reference an unselected provider")
+    if "CUDAExecutionProvider" in providers:
+        ort.preload_dlls()
     sessions = {}
     for name, filename in zip(
         ("encoder", "decoder_init", "decoder_step"), artifact_files(quantization)[:3], strict=True
@@ -150,7 +153,7 @@ class Qwen3OnnxAsr:
         self._ensure_model()
         # Use the NumPy implementation explicitly: no ASR torch inference or weights.
         mel = self._extractor._np_extract_fbank_features(pcm[None, :], device="cpu")
-        features = self._sessions["encoder"].run(["audio_features"], {"mel": mel.astype(np.float32)})[0]
+        features = run_session(self._sessions["encoder"], ["audio_features"], {"mel": mel.astype(np.float32)})[0]
         if features.ndim != 3 or features.shape[0] != 1 or features.shape[1] < 1:
             raise RuntimeError("ONNX encoder returned invalid audio features")
         prefix = "<|im_start|>system\n<|im_end|>\n<|im_start|>user\n<|audio_start|>"
@@ -166,7 +169,7 @@ class Qwen3OnnxAsr:
             "audio_offset": np.array([len(before)], dtype=np.int64),
         }
         outputs = ["logits", "present_keys", "present_values"]
-        logits, keys, values = self._sessions["decoder_init"].run(outputs, feeds)
+        logits, keys, values = run_session(self._sessions["decoder_init"], outputs, feeds)
         generated: list[int] = []
         eos = self._config["special_tokens"]["eos_token_ids"]
         step_type = next(i.type for i in self._sessions["decoder_step"].get_inputs() if i.name == "input_embeds")
@@ -184,7 +187,7 @@ class Qwen3OnnxAsr:
                 break
             if token >= self._embeddings.shape[0]:
                 raise RuntimeError("ONNX decoder token outside embedding vocabulary")
-            logits, keys, values = self._sessions["decoder_step"].run(outputs, {
+            logits, keys, values = run_session(self._sessions["decoder_step"], outputs, {
                 "input_embeds": np.asarray(self._embeddings[token], dtype=dtype)[None, None, :],
                 "position_ids": np.array([[len(ids) + index]], dtype=np.int64),
                 "past_keys": keys, "past_values": values,

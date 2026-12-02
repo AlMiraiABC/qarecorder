@@ -130,11 +130,17 @@ def test_provider_options_and_initialization_fallback(aligner_dir, monkeypatch, 
     monkeypatch.setattr(ort, "get_available_providers", lambda: [provider])
     session = Mock()
     session.get_providers.return_value = ["CPUExecutionProvider"]
-    constructor = Mock(return_value=session)
+    preload = Mock()
+    monkeypatch.setattr(ort, "preload_dlls", preload)
+    constructor = Mock(side_effect=lambda *args, **kwargs: (
+        session if provider != "CUDAExecutionProvider" or preload.called
+        else pytest.fail("CUDA DLLs must be loaded before session creation")
+    ))
     monkeypatch.setattr(ort, "InferenceSession", constructor)
     with pytest.raises(RuntimeError, match="provider selection changed"):
         Qwen3OnnxForcedAligner(model_dir=str(directory), providers=[provider],
                               provider_options={provider: {"device_id": "0"}})._ensure_model()
+    assert preload.call_count == (1 if provider == "CUDAExecutionProvider" else 0)
     options = constructor.call_args.kwargs
     assert options["providers"] == [provider]
     assert options["provider_options"] == [{"device_id": "0"}]

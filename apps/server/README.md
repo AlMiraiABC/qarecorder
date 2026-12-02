@@ -157,15 +157,20 @@ $env:ASR_ONNX_PROVIDER_OPTIONS = '{"CUDAExecutionProvider":{"device_id":"0"}}'
 仅显式列出 `CPUExecutionProvider` 才允许 CPU 算子回退；不列出时禁用 CPU 回退，
 不支持的图将失败，而不是静默伪装成硬件加速。EP 初始化成功也不证明所有计算均在加速器执行。
 
-默认依赖安装的是 CPU `onnxruntime`。CUDA/OpenVINO/DirectML 等发行包可能共享
-`onnxruntime` Python 命名空间，不应在同一环境盲目叠装多个发行包；应为目标硬件准备独立部署环境，
-安装或构建对应运行时，并检查 `onnxruntime.get_available_providers()`。
+默认依赖安装 `onnxruntime-gpu>=1.26,<1.27` 与 `fastembed-gpu`（仍导入 `fastembed`），避免
+CPU/GPU 发行包覆盖同一个 `onnxruntime` 命名空间。ORT 1.27 起 PyPI GPU wheel 默认使用 CUDA 13，
+因此这里锁定 CUDA 12.8 / cuDNN 9 版本，与现有 PyTorch 2.9.1 CUDA 12.8 DLL 匹配。
+CUDA session 创建前自动预加载 DLL；CPU EP 仍可使用，不要求 CPU 部署必须有显卡。
+OpenVINO/DirectML 等其他发行包应使用独立环境，并检查 `onnxruntime.get_available_providers()`。
 OpenVINO 上游当前推荐 Plugin EP；此代码接受运行时已注册并可枚举的 EP，**不会自动注册或安装插件**。
 不得直接假设仅安装插件包即可被此后端发现，需按所用 ORT 版本完成注册。
-`uv sync` 会恢复锁定的 CPU 依赖，硬件发行版部署应单独管理，不能在同步后假定 GPU 包仍有效。
+`uv sync --frozen` 会恢复这里锁定的 GPU 发行包；不要额外安装 CPU `onnxruntime` 或 `fastembed`。
 
-当前验证包括真实 ONNX Runtime 执行的小型 encoder/prefill/step 图、预处理与 PyTorch 导出参考的数值对比。
-尚未下载运行完整 1.7B 导出，未完成 CUDA、OpenVINO、AMD 或真实录音质量验收。
+当前验证包括真实 ONNX Runtime 执行的小型 encoder/prefill/step 图、预处理与 PyTorch 导出参考的数值对比，
+以及 RTX 4050 6 GB 上完整 1.7B int4 + ForcedAligner 0.6B q4 的五分钟真实录音测试。
+四个 session 的 profiling 均确认执行 CUDA 节点；部分算子仍在显式允许的 CPU EP 上执行。
+CUDA 推理结束后收缩当前设备的 arena，防止四个独立 session 保留峰值内存导致后续长窗口分配失败。
+OpenVINO、AMD 尚未完成真实模型验收。
 int4 的 `MatMulNBits` 等算子在不同 EP 上支持不同；格式可移植不等于所有硬件直接可用。
 
 ### ONNX ForcedAligner（独立选择）
@@ -201,6 +206,40 @@ DirectML 约束与 ASR 相同，但使用独立配置，允许两个模型使用
 可直接调用 `Qwen3OnnxForcedAligner(model_dir=..., quantization="fp32").align(audio=(pcm, 16000), text=..., language="Chinese")`，
 返回与上游一致的结果（秒），产品层继续转换为毫秒。聚焦测试分别执行 fp32/q4 文件选择的小型真 ORT 图，
 并复用上游时间戳解析；这不等于完整模型质量或各硬件验收，真实制品验证须单独运行。
+
+#### CUDA 离线缓存配置与实测
+
+`hf download` 已有缓存无需再次下载：将两个 `*_DIR` 指向缓存的 **snapshot 修订目录**，
+而非 `models--组织--仓库` 根目录，保留两个 `*_DOWNLOAD=false`。本目录 `.env` 示例：
+
+```dotenv
+ASR_BACKEND=onnx
+ASR_ONNX_DIR=C:\Users\YOUR_USER\.cache\huggingface\hub\models--andrewleech--qwen3-asr-1.7b-onnx\snapshots\df916193ac67e59347769891a21e10d81d12acdd
+ASR_ONNX_DOWNLOAD=false
+ASR_ONNX_QUANTIZATION=int4
+ASR_ONNX_PROVIDERS=["CUDAExecutionProvider","CPUExecutionProvider"]
+ASR_ONNX_PROVIDER_OPTIONS={"CUDAExecutionProvider":{"device_id":"0","arena_extend_strategy":"kSameAsRequested","cudnn_conv_algo_search":"HEURISTIC","cudnn_conv_use_max_workspace":"0"}}
+ASR_ALIGNER_BACKEND=onnx
+ASR_ALIGNER_ONNX_DIR=C:\Users\YOUR_USER\.cache\huggingface\hub\models--valoomba--Qwen3-ForcedAligner-0.6B-ONNX\snapshots\261c9ed100c1b18a4a1fbc488e05625dc9a4ae5c
+ASR_ALIGNER_ONNX_DOWNLOAD=false
+ASR_ALIGNER_ONNX_QUANTIZATION=q4
+ASR_ALIGNER_ONNX_PROVIDERS=["CUDAExecutionProvider","CPUExecutionProvider"]
+ASR_ALIGNER_ONNX_PROVIDER_OPTIONS={"CUDAExecutionProvider":{"device_id":"0","arena_extend_strategy":"kSameAsRequested","cudnn_conv_algo_search":"HEURISTIC","cudnn_conv_use_max_workspace":"0"}}
+```
+
+2026-12-02，`segmented_2.wav` 前 300 秒，人工校对文本归一化后 894 字：
+
+| 结果 | CER | 编辑错误数 | 转写条数 | 耗时 |
+| --- | --- | --- | --- | --- |
+| 历史 PyTorch CUDA float16，CPU ForcedAligner | 9.73% | 87 | 87 | 155.11 s |
+| ONNX CUDA int4，ONNX CUDA q4 ForcedAligner | 9.96% | 89 | 85 | 136.36 s（不含加载 31.92 s） |
+
+本次为 46 个 VAD 窗口，最终实现未开启 profiling 的完整复跑成功；profiling 独立运行耗时 180.10 s，
+decoder_step 的事件数达到上限，因此 profiling 计数不是完整性能统计。
+**历史 PCM SHA256 为 `a5a506cb…`，本次为 `50b6d614…`，输入不完全一致，且历史计时边界未复核，
+不能据此断言量化质量损失或严格加速比。** ONNX 相对历史文本有 17 次归一化字符编辑差异。
+本地产物位于 `.devdata/asr-eval/segmented_2-first5-onnx-cuda/` 的 `prediction.json`、`comparison.json`，
+保留输入哈希与四个 session 的 CUDA/CPU 节点执行计数；音频与转写不提交到仓库。
 
 ### 转写中断恢复
 

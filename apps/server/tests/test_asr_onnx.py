@@ -158,7 +158,14 @@ def test_all_submodels_receive_provider_order_and_options(monkeypatch, model_dir
     constructor = Mock(return_value=session)
     monkeypatch.setattr(ort, "InferenceSession", constructor)
     options = {provider: {"device_id": "0"}}
+    preload = Mock()
+    monkeypatch.setattr(ort, "preload_dlls", preload)
+    constructor.side_effect = lambda *args, **kwargs: (
+        session if provider != "CUDAExecutionProvider" or preload.called
+        else pytest.fail("CUDA DLLs must be loaded before session creation")
+    )
     create_sessions(model_dir, "int4", selected, options)
+    assert preload.call_count == (1 if provider == "CUDAExecutionProvider" else 0)
     assert [call.args[0] for call in constructor.call_args_list] == [
         str(model_dir / f"{name}.int4.onnx")
         for name in ("encoder", "decoder_init", "decoder_step")
@@ -182,6 +189,23 @@ def test_provider_initialization_fallback_is_rejected(monkeypatch, model_dir):
     monkeypatch.setattr(ort, "InferenceSession", Mock(return_value=session))
     with pytest.raises(RuntimeError, match="provider selection changed"):
         create_sessions(model_dir, "fp32", ["CUDAExecutionProvider"], {})
+
+
+@pytest.mark.parametrize("provider", ["CUDAExecutionProvider", "CPUExecutionProvider"])
+def test_session_run_releases_only_cuda_arena(provider):
+    from qarecorder.transcribe.ort import run_session
+
+    session = Mock()
+    session.get_providers.return_value = [provider]
+    session.get_provider_options.return_value = {provider: {"device_id": "2"}}
+    feeds = {"mel": np.zeros((1, 128, 10), dtype=np.float32)}
+    assert run_session(session, ["audio_features"], feeds) is session.run.return_value
+    args = session.run.call_args.args
+    assert args[:2] == (["audio_features"], feeds)
+    if provider == "CUDAExecutionProvider":
+        assert args[2].get_run_config_entry("memory.enable_memory_arena_shrinkage") == "gpu:2"
+    else:
+        assert len(args) == 2
 
 
 def test_numpy_mel_matches_export_reference():

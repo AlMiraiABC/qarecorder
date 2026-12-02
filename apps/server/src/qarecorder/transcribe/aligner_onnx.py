@@ -10,6 +10,8 @@ from typing import Any
 
 import numpy as np
 
+from .ort import run_session
+
 MODEL_REPO = "valoomba/Qwen3-ForcedAligner-0.6B-ONNX"
 MODEL_REVISION = "261c9ed100c1b18a4a1fbc488e05625dc9a4ae5c"
 
@@ -44,7 +46,7 @@ class _OrtForward:
                   "tensor(float)": np.float32}
         feeds = {node.name: inputs[node.name].detach().cpu().numpy().astype(
             dtypes[node.type], copy=False) for node in self.session.get_inputs()}
-        logits = self.session.run(["logits"], feeds)[0]
+        logits = run_session(self.session, ["logits"], feeds)[0]
         ids = feeds["input_ids"]
         if (logits.ndim != 3 or logits.shape[:2] != ids.shape or logits.shape[2] < 1
                 or logits.dtype != np.float32 or not np.isfinite(logits).all()):
@@ -112,6 +114,8 @@ class Qwen3OnnxForcedAligner:
             raise ValueError(f"Unavailable ONNX aligner providers: {sorted(unavailable)}")
         if set(self.provider_options) - set(self.providers):
             raise ValueError("ONNX aligner options reference an unselected provider")
+        if "CUDAExecutionProvider" in self.providers:
+            ort.preload_dlls()
         options = ort.SessionOptions()
         if "DmlExecutionProvider" in self.providers:
             options.enable_mem_pattern = False
