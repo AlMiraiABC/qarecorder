@@ -7,7 +7,8 @@ requires-python = ">=3.10"
 [project.optional-dependencies]
 yamnet = [
     "numpy>=1.26",
-    "tensorflow>=2.16,<2.21",
+    # YAMNet stays on CPU; Intel GPU/NPU inference uses the server's ONNX backend.
+    "tensorflow-cpu>=2.16,<2.21",
 ]
 openai = [
     "soundfile>=0.12.1",

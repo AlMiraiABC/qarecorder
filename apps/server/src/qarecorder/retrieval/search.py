@@ -53,6 +53,8 @@ class SearchService:
         reranker: Reranker | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
+        if embedder.model_id != index.model_id or embedder.dim != index.dim:
+            raise ValueError("Embedding model identity/dimension does not match vector index")
         self._embedder = embedder
         self._index = index
         self._stt_repo = stt_repo

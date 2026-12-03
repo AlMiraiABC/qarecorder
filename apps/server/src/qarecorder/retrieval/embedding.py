@@ -1,16 +1,18 @@
-"""文本向量化。
-
-模型选择见 docs/server/knowledgebase.md「已定」：生产用 bge-m3（1024 维）。本机默认用
-bge-small-zh-v1.5（512 维）——两者接口一致，切换只需换 `model_id` 并重建索引。
-
-`model_id` 会写进索引：不同模型产出的向量不可比较，混用会让排序彻底错乱且不报错，
-所以索引发现 `model_id` 不匹配时必须拒绝查询而不是静默算出错误结果。
-"""
+"""Local-only, explicitly configured ONNX text embeddings; no model discovery/downloads."""
 
 from __future__ import annotations
 
 import asyncio
-from typing import Protocol
+import hashlib
+import json
+from pathlib import Path
+from threading import Lock
+from typing import TYPE_CHECKING, Any, Protocol
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from ..config import Settings
 
 
 class Embedder(Protocol):
@@ -25,54 +27,164 @@ class Embedder(Protocol):
     async def embed_query(self, text: str) -> list[float]: ...
 
 
-class FastEmbedEmbedder:
-    """onnxruntime 后端，不需要 torch。
+class OnnxEmbedder:
+    """Accept only integer token inputs and an explicit pooled/token output contract.
 
-    模型首次使用会从 HuggingFace 下载（bge-small-zh-v1.5 约 92MB），之后走缓存。
-    国内网络需设 HF_ENDPOINT=https://hf-mirror.com；完全离线时置 local_files_only。
+    model_name must identify an immutable artifact revision (including external ONNX
+    weights). The index identity also fingerprints the graph, tokenizer and contract.
+    CPU is fixed independently of ASR execution-provider settings.
     """
 
     def __init__(
         self,
-        model_name: str = "BAAI/bge-small-zh-v1.5",
+        model_name: str,
         *,
-        cache_dir: str | None = None,
-        local_files_only: bool = False,
+        model_path: str,
+        tokenizer_path: str,
+        dim: int,
+        output_name: str,
+        pooling: str,
+        normalize: bool,
+        max_length: int,
+        pad_id: int,
+        pad_token: str,
+        add_special_tokens: bool,
+        query_prefix: str = "",
+        batch_size: int = 32,
     ) -> None:
-        self._model_name = model_name
-        self._cache_dir = cache_dir
-        self._local_files_only = local_files_only
-        self._model: object | None = None
-        self._dim: int | None = None
+        if not model_name.strip() or not output_name.strip():
+            raise ValueError("Embedding model revision and output name must be explicit")
+        if pooling not in {"cls", "mean", "pooled"}:
+            raise ValueError("Embedding pooling must be cls, mean or pooled")
+        if dim <= 0 or max_length <= 0 or batch_size <= 0 or pad_id < 0:
+            raise ValueError("Invalid embedding dimension, length, batch size or padding id")
+        self._model_path = Path(model_path)
+        self._tokenizer_path = Path(tokenizer_path)
+        for path in (self._model_path, self._tokenizer_path):
+            if not path.is_file():
+                raise ValueError(f"Embedding local file not found: {path}")
+        self._dim = dim
+        self._output_name = output_name
+        self._pooling = pooling
+        self._normalize = normalize
+        self._max_length = max_length
+        self._pad_id = pad_id
+        self._pad_token = pad_token
+        self._add_special_tokens = add_special_tokens
+        self._query_prefix = query_prefix
+        self._batch_size = batch_size
+        contract = {
+            "dim": dim, "output": output_name, "pooling": pooling,
+            "normalize": normalize, "max_length": max_length, "pad_id": pad_id,
+            "pad_token": pad_token, "add_special_tokens": add_special_tokens,
+            "query_prefix": query_prefix, "adapter": 1,
+        }
+        digest = hashlib.sha256(json.dumps(contract, sort_keys=True).encode())
+        for path in (self._model_path, self._tokenizer_path):
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+        self._model_id = f"{model_name}:{digest.hexdigest()}"
+        self._session: Any = None
+        self._tokenizer: Any = None
+        self._lock = Lock()
 
     @property
     def model_id(self) -> str:
-        return self._model_name
+        return self._model_id
 
     @property
     def dim(self) -> int:
-        return self._ensure_dim()
-
-    def _ensure_model(self) -> object:
-        if self._model is None:
-            from fastembed import TextEmbedding
-
-            self._model = TextEmbedding(
-                self._model_name,
-                cache_dir=self._cache_dir or _hf_hub_cache(),
-                local_files_only=self._local_files_only,
-            )
-        return self._model
-
-    def _ensure_dim(self) -> int:
-        if self._dim is None:
-            model = self._ensure_model()
-            self._dim = int(model.embedding_size)  # type: ignore[attr-defined]
         return self._dim
 
+    def _load(self) -> None:
+        if self._session is not None:
+            return
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        tokenizer = Tokenizer.from_file(str(self._tokenizer_path))
+        if tokenizer.token_to_id(self._pad_token) != self._pad_id:
+            raise ValueError("Embedding padding token/id do not match tokenizer vocabulary")
+        tokenizer.enable_truncation(max_length=self._max_length)
+        tokenizer.enable_padding(
+            direction="right", pad_id=self._pad_id, pad_token=self._pad_token
+        )
+        session = ort.InferenceSession(
+            str(self._model_path), providers=["CPUExecutionProvider"]
+        )
+        inputs = session.get_inputs()
+        names = {item.name for item in inputs}
+        if "input_ids" not in names or names - {
+            "input_ids", "attention_mask", "token_type_ids"
+        }:
+            raise ValueError("Unsupported embedding ONNX inputs")
+        for item in inputs:
+            if item.type not in {"tensor(int64)", "tensor(int32)"} or len(item.shape) != 2:
+                raise ValueError(f"Unsupported embedding input type/shape: {item.name}")
+        outputs = {item.name: item for item in session.get_outputs()}
+        output = outputs.get(self._output_name)
+        rank = 2 if self._pooling == "pooled" else 3
+        if output is None or output.type not in {
+            "tensor(float)", "tensor(float16)", "tensor(double)"
+        } or len(output.shape) != rank:
+            raise ValueError("Embedding output name/type/rank disagrees with configured contract")
+        if isinstance(output.shape[-1], int) and output.shape[-1] != self.dim:
+            raise ValueError("Embedding output dimension disagrees with configured dimension")
+        self._tokenizer = tokenizer
+        self._session = session
+
     def _embed(self, texts: list[str]) -> list[list[float]]:
-        model = self._ensure_model()
-        return [[float(x) for x in vec] for vec in model.embed(texts)]  # type: ignore[attr-defined]
+        # Tokenizer padding/truncation and session initialization share mutable state.
+        with self._lock:
+            self._load()
+            result: list[list[float]] = []
+            for start in range(0, len(texts), self._batch_size):
+                batch = texts[start : start + self._batch_size]
+                encoded = self._tokenizer.encode_batch(
+                    batch, add_special_tokens=self._add_special_tokens
+                )
+                ids = np.asarray([item.ids for item in encoded], dtype=np.int64)
+                mask = np.asarray([item.attention_mask for item in encoded], dtype=np.int64)
+                types = np.asarray([item.type_ids for item in encoded], dtype=np.int64)
+                if ids.ndim != 2 or ids.shape[0] != len(batch) or ids.shape[1] == 0:
+                    raise ValueError("Embedding tokenizer produced an empty/invalid token batch")
+                if ids.shape[1] > self._max_length or mask.shape != ids.shape or types.shape != ids.shape:
+                    raise ValueError("Embedding tokenizer shapes disagree with configured contract")
+                if np.any((mask != 0) & (mask != 1)) or np.any(mask.sum(axis=1) == 0):
+                    raise ValueError("Embedding attention mask must contain active tokens")
+                values = {"input_ids": ids, "attention_mask": mask, "token_type_ids": types}
+                feeds = {}
+                for item in self._session.get_inputs():
+                    value = values[item.name]
+                    dtype = np.int64 if item.type == "tensor(int64)" else np.int32
+                    if np.any(value < 0) or np.any(value > np.iinfo(dtype).max):
+                        raise ValueError(f"Embedding input outside integer range: {item.name}")
+                    if any(isinstance(size, int) and size != actual
+                           for size, actual in zip(item.shape, value.shape, strict=True)):
+                        raise ValueError(f"Embedding input shape mismatch: {item.name}")
+                    feeds[item.name] = value.astype(dtype)
+                raw = np.asarray(self._session.run([self._output_name], feeds)[0])
+                expected = (len(batch), self.dim) if self._pooling == "pooled" else (
+                    len(batch), ids.shape[1], self.dim
+                )
+                if raw.shape != expected or raw.dtype.kind != "f" or not np.isfinite(raw).all():
+                    raise ValueError("Embedding output shape/type/finite-value contract violated")
+                vectors = raw.astype(np.float64)
+                if self._pooling == "cls":
+                    if np.any(mask[:, 0] != 1):
+                        raise ValueError("CLS pooling requires an active first token")
+                    vectors = vectors[:, 0, :]
+                elif self._pooling == "mean":
+                    vectors = (vectors * mask[:, :, None]).sum(axis=1) / mask.sum(axis=1)[:, None]
+                if self._normalize:
+                    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+                    if not np.isfinite(norms).all() or np.any(norms == 0):
+                        raise ValueError("Cannot normalize zero/non-finite embedding")
+                    vectors = vectors / norms
+                if not np.isfinite(vectors).all():
+                    raise ValueError("Embedding pooling produced non-finite values")
+                result.extend(vectors.tolist())
+            return result
 
     async def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -80,20 +192,30 @@ class FastEmbedEmbedder:
         return await asyncio.to_thread(self._embed, texts)
 
     async def embed_query(self, text: str) -> list[float]:
-        vectors = await asyncio.to_thread(self._embed, [text])
-        return vectors[0]
+        return (await asyncio.to_thread(self._embed, [self._query_prefix + text]))[0]
 
 
-def _hf_hub_cache() -> str | None:
-    """复用 HuggingFace 的模型缓存目录。
-
-    fastembed 默认把模型放在 %TEMP%/fastembed_cache，与 huggingface_hub 的缓存互不相通：
-    同一个模型会下两遍。指向 HF 缓存后，`hf download`/`snapshot_download` 下过的模型
-    可以直接复用，也便于离线环境预置。
-    """
-    try:
-        from huggingface_hub.constants import HF_HUB_CACHE
-
-        return str(HF_HUB_CACHE)
-    except Exception:
+def create_embedder(settings: Settings) -> OnnxEmbedder | None:
+    if not settings.embedding_model:
         return None
+    required = {
+        "model_path": settings.embedding_onnx_path,
+        "tokenizer_path": settings.embedding_tokenizer_path,
+        "dim": settings.embedding_dim,
+        "output_name": settings.embedding_output_name,
+        "pooling": settings.embedding_pooling,
+        "normalize": settings.embedding_normalize,
+        "max_length": settings.embedding_max_length,
+        "pad_id": settings.embedding_pad_id,
+        "pad_token": settings.embedding_pad_token,
+        "add_special_tokens": settings.embedding_add_special_tokens,
+    }
+    missing = [name for name, value in required.items() if value is None or value == ""]
+    if missing:
+        raise ValueError(f"Incomplete local embedding configuration: {', '.join(missing)}")
+    return OnnxEmbedder(
+        settings.embedding_model,
+        **required,  # type: ignore[arg-type]
+        query_prefix=settings.embedding_query_prefix,
+        batch_size=settings.embedding_batch_size,
+    )

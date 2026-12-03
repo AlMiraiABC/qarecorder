@@ -145,7 +145,7 @@ def test_factory_preserves_pytorch_default_and_accepts_onnx_env(monkeypatch, mod
 
 
 @pytest.mark.parametrize("provider", [
-    "CUDAExecutionProvider", "OpenVINOExecutionProvider", "ROCMExecutionProvider",
+    "CUDAExecutionProvider", "ROCMExecutionProvider",
     "MIGraphXExecutionProvider", "DmlExecutionProvider",
 ])
 def test_all_submodels_receive_provider_order_and_options(monkeypatch, model_dir, provider):

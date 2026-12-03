@@ -72,9 +72,19 @@ class Settings(BaseSettings):
     cors_origins: list[str] = []
 
     # 检索。embedding_model 置空即关闭 /v1/search（返回 501）
-    embedding_model: str = "BAAI/bge-small-zh-v1.5"
-    embedding_cache_dir: str = ""
-    embedding_local_files_only: bool = False
+    embedding_model: str = ""
+    embedding_onnx_path: str = ""
+    embedding_tokenizer_path: str = ""
+    embedding_dim: int | None = Field(default=None, gt=0)
+    embedding_output_name: str = ""
+    embedding_pooling: Literal["cls", "mean", "pooled"] | None = None
+    embedding_normalize: bool | None = None
+    embedding_max_length: int | None = Field(default=None, gt=0)
+    embedding_pad_id: int | None = Field(default=None, ge=0)
+    embedding_pad_token: str = ""
+    embedding_add_special_tokens: bool | None = None
+    embedding_query_prefix: str = ""
+    embedding_batch_size: int = Field(default=32, gt=0)
     search_decay_alpha: float = 0.3
     search_decay_tau_days: float = 30.0
     search_vector_store: str = "memory"

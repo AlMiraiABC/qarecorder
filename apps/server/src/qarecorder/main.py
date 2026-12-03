@@ -57,11 +57,11 @@ from .repositories import (
     TranscriptionJobRepo,
 )
 from .retrieval import (
-    FastEmbedEmbedder,
     InMemoryVectorIndex,
     LexicalReranker,
     QdrantVectorIndex,
     SearchService,
+    create_embedder,
 )
 from .storage import AudioStore, S3Store
 from .transcribe import Asr, create_asr
@@ -130,12 +130,8 @@ def _build_real_resources(settings: Settings, pool: asyncpg.Pool, s3: S3Store) -
     chat_repo = PgChatRepo(pool)
     action_repo = PgPendingActionRepo(pool)
     search_service: SearchService | None = None
-    if settings.embedding_model:
-        embedder = FastEmbedEmbedder(
-            settings.embedding_model,
-            cache_dir=settings.embedding_cache_dir or None,
-            local_files_only=settings.embedding_local_files_only,
-        )
+    embedder = create_embedder(settings)
+    if embedder is not None:
         search_service = SearchService(
             embedder=embedder,
             index=(

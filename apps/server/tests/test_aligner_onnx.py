@@ -1,6 +1,7 @@
 """Execute both aligner artifact selections with real ORT and upstream parsing."""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
@@ -181,3 +182,44 @@ def test_no_timestamp_tokens_fail_visibly(aligner_dir):
     with pytest.raises(RuntimeError, match="no timestamp"):
         Qwen3OnnxForcedAligner(model_dir=str(directory)).align(
             audio=(np.zeros(16000), 16000), text="你好", language="Chinese")
+
+@pytest.mark.parametrize("device_type", ["GPU", "NPU"])
+def test_aligner_uses_plugin_devices_without_constructor_override(aligner_dir, monkeypatch, device_type):
+    import sys
+    import onnxruntime as ort
+
+    from qarecorder.transcribe import ort as shared_ort
+
+    provider = "OpenVINOExecutionProvider"
+    plugin = SimpleNamespace(get_library_path=lambda: "plugin.dll", get_ep_name=lambda: provider)
+    monkeypatch.setitem(sys.modules, "onnxruntime_ep_openvino", plugin)
+    monkeypatch.setattr(shared_ort, "_registered_runtimes", [])
+    registration = Mock()
+    monkeypatch.setattr(ort, "register_execution_provider_library", registration)
+    monkeypatch.setattr(ort, "get_available_providers", lambda: [provider])
+    device = SimpleNamespace(ep_name=provider, ep_metadata={"ov_device": device_type})
+    monkeypatch.setattr(ort, "get_ep_devices", lambda: [device])
+    options = Mock()
+    monkeypatch.setattr(ort, "SessionOptions", Mock(return_value=options))
+    session = Mock()
+    session.get_providers.return_value = [provider]
+    session.get_inputs.return_value = [SimpleNamespace(name=name, type=dtype) for name, dtype in {
+        "input_ids": "tensor(int64)", "attention_mask": "tensor(int64)",
+        "input_features": "tensor(float)", "feature_attention_mask": "tensor(int32)",
+    }.items()]
+    session.get_outputs.return_value = [SimpleNamespace(name="logits", type="tensor(float)")]
+    constructor = Mock(return_value=session)
+    monkeypatch.setattr(ort, "InferenceSession", constructor)
+    aligner = Qwen3OnnxForcedAligner(
+        model_dir=str(aligner_dir[0]), providers=[provider],
+        provider_options={provider: {"device_type": device_type, "load_config": "{}"}},
+    )
+    aligner._ensure_model()
+    aligner._ensure_model()
+    registration.assert_called_once_with("openvino_ep", "plugin.dll")
+    constructor.assert_called_once()
+    assert "providers" not in constructor.call_args.kwargs
+    assert "provider_options" not in constructor.call_args.kwargs
+    assert constructor.call_args.kwargs["enable_fallback"] is False
+    options.add_provider_for_devices.assert_called_once_with([device], {"load_config": "{}"})
+    session.disable_fallback.assert_called_once()

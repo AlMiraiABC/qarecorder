@@ -51,7 +51,7 @@ from qarecorder.repositories import (
     PgTerminologyRepo,
     PgTranscriptionJobRepo,
 )
-from qarecorder.retrieval import FastEmbedEmbedder, InMemoryVectorIndex, SearchService
+from qarecorder.retrieval import InMemoryVectorIndex, SearchService, create_embedder
 from qarecorder.storage import FileStore
 from qarecorder.transcribe import create_asr
 from qarecorder.worker import TranscriptionWorker
@@ -198,16 +198,19 @@ async def build() -> tuple[Any, list[Any], Any]:
     export_jobs = PgAsyncJobRepo(pool)
     purge_tasks = PgPurgeTaskRepo(pool)
 
-    embedder = FastEmbedEmbedder(settings.embedding_model)
-    index = InMemoryVectorIndex(model_id=embedder.model_id, dim=embedder.dim)
-    search_service = SearchService(
-        embedder=embedder,
-        index=index,
-        stt_repo=stt_repo,
-        terminology=terminology,
-        decay_alpha=settings.search_decay_alpha,
-        decay_tau_days=settings.search_decay_tau_days,
-    )
+    embedder = create_embedder(settings)
+    search_service: SearchService | None = None
+    index = None
+    if embedder is not None:
+        index = InMemoryVectorIndex(model_id=embedder.model_id, dim=embedder.dim)
+        search_service = SearchService(
+            embedder=embedder,
+            index=index,
+            stt_repo=stt_repo,
+            terminology=terminology,
+            decay_alpha=settings.search_decay_alpha,
+            decay_tau_days=settings.search_decay_tau_days,
+        )
 
     res = Resources(
         audio_repo=PgAudioSourceRepo(pool),
@@ -231,7 +234,8 @@ async def build() -> tuple[Any, list[Any], Any]:
     app = create_app(settings, resources=res)
 
     async def _notify(user_id: int, _audio_source_id: int) -> None:
-        search_service.invalidate(user_id=user_id)
+        if search_service is not None:
+            search_service.invalidate(user_id=user_id)
 
     workers: list[Any] = [
         TranscriptionWorker(
@@ -241,7 +245,7 @@ async def build() -> tuple[Any, list[Any], Any]:
             store=store,
             asr=res.asr,
             vad=res.vad,
-            on_transcribed=_notify,
+            on_transcribed=_notify if search_service is not None else None,
         ),
         PurgeWorker(tasks=purge_tasks, store=store, index=index),
         ExportWorker(

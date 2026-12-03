@@ -34,19 +34,19 @@ jobs:
           enable-cache: true
           cache-dependency-glob: apps/server/uv.lock
       - name: 安装依赖（以 uv.lock 为准）
-        run: uv sync --frozen --extra dev
+        run: uv sync --frozen --extra onnx --extra dev
       - name: 导出 OpenAPI 并检查同步
         run: |
-          uv run python export_openapi.py
+          uv run --frozen --extra onnx --extra dev python export_openapi.py
           git diff --exit-code -- ../../api/openapi.yaml
       - name: Lint
-        run: uv run ruff check .
+        run: uv run --frozen --extra onnx --extra dev ruff check .
       - name: 类型检查
-        run: uv run mypy src
+        run: uv run --frozen --extra onnx --extra dev mypy src
       - name: 单元测试
-        run: uv run pytest -m "not integration"
+        run: uv run --frozen --extra onnx --extra dev pytest -m "not integration"
       - name: 集成测试（moto S3 + 嵌入式 PostgreSQL，无需 Docker）
-        run: uv run pytest -m integration
+        run: uv run --frozen --extra onnx --extra dev pytest -m integration
 
   integration:
     name: 集成冒烟

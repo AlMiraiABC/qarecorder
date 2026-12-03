@@ -48,6 +48,15 @@ uv --version
 
 Windows 控制台是 GBK 代码页，脚本已强制 UTF-8 输出；若终端仍显示乱码，先执行 `chcp 65001`。
 
+### Intel 无独显电脑
+
+`yamnet` extra 使用 `tensorflow-cpu`，在 CPU 上运行声学分类；`openai` extra 仅用于访问
+显式配置的 OpenAI 兼容服务，不需要本机 GPU/NPU 依赖。`mock` / 评测仍不需要第三方依赖。
+本项目不增加 OpenVINO：正式 ONNX ASR 1.7B 与 q4 ForcedAligner 的 Intel 核显/NPU
+接入位于 [服务端](../../apps/server/README.md)。
+历史 `yamnet_context.py` 的 Qwen 推理仍固定 CUDA，不能在无 NVIDIA 显卡的本机直接运行；
+切换 TensorFlow 依赖不会改变该历史实验的推理设备，也不代表该实验已适配 Intel 加速。
+
 ## 快速开始（不装 ASR 依赖）
 
 用 mock 后端造出带误差的预测，验证评测链路本身是否正确：

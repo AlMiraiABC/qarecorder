@@ -1,7 +1,6 @@
 """????? GPU ???????????"""
 
 from pathlib import Path
-from types import SimpleNamespace
 
 
 def test_local_entry_uses_asr_environment(monkeypatch):
@@ -20,10 +19,10 @@ def test_local_entry_uses_asr_environment(monkeypatch):
     )
     monkeypatch.setenv("ASR_DEVICE", "cuda")
     monkeypatch.setenv("ASR_COMPUTE_TYPE", "float16")
-    monkeypatch.setattr(
-        module, "FastEmbedEmbedder", lambda _: SimpleNamespace(model_id="test", dim=3)
-    )
+    monkeypatch.setenv("EMBEDDING_MODEL", "")
     app, workers = module.build_app()
     assert app.state.res.asr.device == "cuda"
     assert app.state.res.asr.compute_type == "float16"
     assert workers[0].asr is app.state.res.asr
+    assert app.state.res.search is None
+    assert workers[0].on_transcribed is None

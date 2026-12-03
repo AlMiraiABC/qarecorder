@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from .ort import run_session
+from .ort import create_session, prepare_providers, run_session
 from .qwen import aligned_utterances
 from .split import Utterance
 
@@ -36,35 +36,14 @@ def create_sessions(
 ) -> dict[str, Any]:
     import onnxruntime as ort
 
-    if not providers or len(set(providers)) != len(providers):
-        raise ValueError("ONNX providers must be nonempty and unique")
-    unavailable = set(providers) - set(ort.get_available_providers())
-    if unavailable:
-        raise ValueError(f"Unavailable ONNX providers: {sorted(unavailable)}; available: {ort.get_available_providers()}")
-    if set(provider_options) - set(providers):
-        raise ValueError("ONNX provider options reference an unselected provider")
-    if "CUDAExecutionProvider" in providers:
-        ort.preload_dlls()
+    devices = prepare_providers(ort, providers, provider_options)
     sessions = {}
     for name, filename in zip(
         ("encoder", "decoder_init", "decoder_step"), artifact_files(quantization)[:3], strict=True
     ):
-        options = ort.SessionOptions()
-        if "DmlExecutionProvider" in providers:
-            # DirectML requires sequential execution with memory patterns disabled.
-            options.enable_mem_pattern = False
-            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        # CPU node placement is permitted only when the operator explicitly lists CPU.
-        if "CPUExecutionProvider" not in providers:
-            options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-        session = ort.InferenceSession(
-            str(directory / filename), sess_options=options, providers=providers,
-            provider_options=[provider_options.get(p, {}) for p in providers],
-            enable_fallback=False,
+        session = create_session(
+            ort, str(directory / filename), providers, provider_options, devices,
         )
-        session.disable_fallback()
-        if session.get_providers() != providers:
-            raise RuntimeError(f"ONNX {name} provider selection changed: {session.get_providers()}")
         sessions[name] = session
     return sessions
 

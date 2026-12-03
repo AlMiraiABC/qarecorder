@@ -36,7 +36,7 @@ from qarecorder.repositories import (
     InMemoryTerminologyRepo,
     InMemoryTranscriptionJobRepo,
 )
-from qarecorder.retrieval import FastEmbedEmbedder, InMemoryVectorIndex, SearchService
+from qarecorder.retrieval import InMemoryVectorIndex, SearchService, create_embedder
 from qarecorder.storage import InMemoryStore
 from qarecorder.transcribe import create_asr
 from qarecorder.worker import TranscriptionWorker
@@ -63,16 +63,20 @@ def build_app() -> tuple[Any, list[BackgroundWorker]]:
     terminology = InMemoryTerminologyRepo()
     tag_repo = InMemoryTagRepo()
     speaker_repo = InMemorySpeakerRepo(stt_repo)
-    embedder = FastEmbedEmbedder(settings.embedding_model)
-    index = InMemoryVectorIndex(model_id=embedder.model_id, dim=embedder.dim)
-    search_service = SearchService(
-        embedder=embedder,
-        index=index,
-        stt_repo=stt_repo,
-        terminology=terminology,
-        decay_alpha=settings.search_decay_alpha,
-        decay_tau_days=settings.search_decay_tau_days,
-    )
+    embedder = create_embedder(settings)
+    search_service: SearchService | None = None
+    index = None
+    if embedder is not None:
+        index = InMemoryVectorIndex(model_id=embedder.model_id, dim=embedder.dim)
+        search_service = SearchService(
+            embedder=embedder,
+            index=index,
+            stt_repo=stt_repo,
+            terminology=terminology,
+            decay_alpha=settings.search_decay_alpha,
+            decay_tau_days=settings.search_decay_tau_days,
+        )
+
     res = Resources(
         audio_repo=audio_repo,
         stt_repo=stt_repo,
@@ -115,7 +119,10 @@ def build_app() -> tuple[Any, list[BackgroundWorker]]:
     return app, workers
 
 
-def _reindex_hook(service: SearchService):
+def _reindex_hook(service: SearchService | None):
+    if service is None:
+        return None
+
     async def _notify(user_id: int, _audio_source_id: int) -> None:
         service.invalidate(user_id=user_id)
 

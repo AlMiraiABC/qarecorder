@@ -56,7 +56,7 @@ uv run --frozen --directory infra python scripts/smoke.py
 | `uv run --frozen --directory infra python scripts/migrate.py` | 按序应用 `infra/migrations`，幂等，每份迁移与执行记录原子提交 |
 | `uv run --frozen --directory infra python scripts/smoke.py` | 检查四服务连通性、全部迁移状态、Qdrant 集合、级联删除语义 |
 | `uv run --frozen --directory infra python -m unittest discover -s scripts -p "test_*.py" -v` | 基础设施工具隔离单元测试，无需外部服务 |
-| `uv run --frozen --extra dev --directory apps/server python export_openapi.py` | 从 FastAPI 路由和模型导出 `api/openapi.yaml`，无需启动外部服务 |
+| `uv run --frozen --extra onnx --extra dev --directory apps/server python export_openapi.py` | 从 FastAPI 路由和模型导出 `api/openapi.yaml`，无需启动外部服务 |
 
 基础设施工具优先读取根目录 `.env`，不存在时读取 `infra/.env`，不覆盖进程环境变量。执行迁移或冒烟前请确认目标数据库；冒烟测试会消耗自增序列值，但不会保留测试记录。详细步骤见 [基础设施工具指南](infra/README.md)。
 
@@ -66,17 +66,40 @@ API 采用代码优先：修改服务端路由和模型后重新导出 OpenAPI�
 
 有两种入口，区别只在**数据是否持久**：
 
+服务端推理依赖必须显式四选一：`onnx`（CPU 默认支持路线）、`pytorch-cuda`、
+`onnx-openvino`（Windows x64 插件）、`onnx-cuda`。`dev` 可与任一组合；不选推理 extra 的基线不提供完整转写依赖。
+extra 不修改 `ASR_BACKEND=pytorch` 等运行参数；ONNX / CUDA / Intel 均须显式配置环境变量，
+详见 [服务端依赖与硬件说明](apps/server/README.md#推理依赖四选一)。
+
+可使用 [PowerShell 安装脚本](scripts/install-deps.ps1) 或 [Bash 安装脚本](scripts/install-deps.sh)，
+必填参数为上述四个后端之一，可选安装开发依赖：
+
+```powershell
+.\scripts\install-deps.ps1 onnx-openvino -Dev
+```
+
+```bash
+bash scripts/install-deps.sh onnx --dev
+```
+
+脚本检查 PATH 中的 `uv`，缺失时提示安装地址并退出，不自动安装 uv。
+随后按脚本位置定位并进入 `apps/server`，执行 `uv sync --frozen --extra <后端>`；
+`-Dev` / `--dev` 额外添加 `--extra dev`。可从任意工作目录通过脚本路径调用，安装失败会返回非零退出码。
+默认同步服务端 `.venv`；若需独立后端环境，请在调用前设置 `UV_PROJECT_ENVIRONMENT`，脚本保留该设置。
+脚本只安装依赖，不启动服务、不执行迁移、不运行模型，也不会设置 ASR 运行配置。
+运行脚本可能按 uv 的默认行为下载所需 Python 及依赖。
+
 | 入口 | 关系库 | 对象存储 | 重启后 | 依赖 |
 | --- | --- | --- | --- | --- |
-| `dev_local.py` | 内存 | 内存 | 数据全丢，要重传重转 | 无 |
-| `dev_pg.py` | 真实 PostgreSQL 16 | 本地文件 | **数据都在** | `--extra dev`（pgserver） |
+| `dev_local.py` | 内存 | 内存 | 数据全丢，要重传重转 | 推理 extra，无外部服务 |
+| `dev_pg.py` | 真实 PostgreSQL 16 | 本地文件 | **数据都在** | 推理 extra + `--extra dev`（pgserver） |
 
 ### 持久模式（推荐用于持续开发）
 
 ```bash
 cd apps/server
-uv sync --extra dev
-uv run python dev_pg.py      # 首次会自动初始化 PG 并应用迁移
+uv sync --frozen --extra onnx --extra dev
+uv run --frozen --extra onnx --extra dev python dev_pg.py # 首次会自动初始化 PG 并应用迁移
 ```
 
 数据落在 `apps/server/.devdata/`（PG 数据目录 + 落盘音频），删掉该目录即清空重来。
@@ -87,7 +110,7 @@ uv run python dev_pg.py      # 首次会自动初始化 PG 并应用迁移
 
 ```bash
 cd apps/server
-uv run python dev_local.py   # 监听 127.0.0.1:8000，token=dev-token
+uv run --frozen --extra onnx python dev_local.py # 监听 127.0.0.1:8000，token=dev-token
 ```
 
 不依赖 PostgreSQL / Qdrant / Neo4j / MinIO，ASR 使用本地 Qwen3-ASR-1.7B，时间戳由 Qwen3-ForcedAligner-0.6B 提供，

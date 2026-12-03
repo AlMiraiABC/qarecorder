@@ -1,12 +1,12 @@
-from .embedding import Embedder, FastEmbedEmbedder
+from .embedding import Embedder, OnnxEmbedder, create_embedder
 from .reranker import LexicalReranker, Reranker
 from .search import SearchHit, SearchService
 from .vectors import InMemoryVectorIndex, QdrantVectorIndex, ScoredId, VectorIndex
 
 __all__ = [
     "Embedder",
-    "FastEmbedEmbedder",
     "InMemoryVectorIndex",
+    "OnnxEmbedder",
     "LexicalReranker",
     "QdrantVectorIndex",
     "Reranker",
@@ -14,4 +14,5 @@ __all__ = [
     "SearchHit",
     "SearchService",
     "VectorIndex",
+    "create_embedder",
 ]

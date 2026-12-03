@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from .ort import run_session
+from .ort import create_session, prepare_providers, run_session
 
 MODEL_REPO = "valoomba/Qwen3-ForcedAligner-0.6B-ONNX"
 MODEL_REVISION = "261c9ed100c1b18a4a1fbc488e05625dc9a4ae5c"
@@ -107,30 +107,11 @@ class Qwen3OnnxForcedAligner:
                 or token < 0 or not isinstance(segment, (int, float))
                 or not math.isfinite(segment) or segment <= 0):
             raise ValueError("Unsupported ONNX aligner config")
-        if not self.providers or len(set(self.providers)) != len(self.providers):
-            raise ValueError("ONNX aligner providers must be nonempty and unique")
-        unavailable = set(self.providers) - set(ort.get_available_providers())
-        if unavailable:
-            raise ValueError(f"Unavailable ONNX aligner providers: {sorted(unavailable)}")
-        if set(self.provider_options) - set(self.providers):
-            raise ValueError("ONNX aligner options reference an unselected provider")
-        if "CUDAExecutionProvider" in self.providers:
-            ort.preload_dlls()
-        options = ort.SessionOptions()
-        if "DmlExecutionProvider" in self.providers:
-            options.enable_mem_pattern = False
-            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        if "CPUExecutionProvider" not in self.providers:
-            options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-        session = ort.InferenceSession(
-            str(directory / artifact_files(self.quantization)[0]), sess_options=options,
-            providers=self.providers,
-            provider_options=[self.provider_options.get(p, {}) for p in self.providers],
-            enable_fallback=False,
+        devices = prepare_providers(ort, self.providers, self.provider_options)
+        session = create_session(
+            ort, str(directory / artifact_files(self.quantization)[0]),
+            self.providers, self.provider_options, devices,
         )
-        session.disable_fallback()
-        if session.get_providers() != self.providers:
-            raise RuntimeError(f"ONNX aligner provider selection changed: {session.get_providers()}")
         expected = {"input_ids": "tensor(int64)", "attention_mask": "tensor(int64)",
                     "input_features": "tensor(float)", "feature_attention_mask": "tensor(int64)"}
         actual = {node.name: node.type for node in session.get_inputs()}
