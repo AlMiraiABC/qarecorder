@@ -1,7 +1,7 @@
 """人声检测。
 
 两种实现：
-- SileroVad：生产用，使用 silero-vad 包自带的 ONNX 模型
+- SileroVad：生产用，使用 silero-vad-lite 包自带的 ONNX 模型
 - EnergyVad：基于帧能量的降级实现，也给测试用
 
 两者都只输出「像人声」的区间，碎片整理交给 segment.normalize_spans。
@@ -9,7 +9,8 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from pathlib import Path
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -52,10 +53,13 @@ class EnergyVad:
 class SileroVad:
     """使用独立 Silero ONNX 模型，首次检测时加载并复用。"""
 
-    def __init__(self, *, threshold: float = 0.5, min_silence_ms: int = 500) -> None:
+    def __init__(
+        self, *, threshold: float = 0.5, min_silence_ms: int = 500, model_path: str = "",
+    ) -> None:
         self.threshold = threshold
         self.min_silence_ms = min_silence_ms
-        self._model: object | None = None
+        self.model_path = model_path
+        self._model: Any = None
 
     def detect(self, pcm: np.ndarray, sample_rate: int) -> list[SpeechSpan]:
         if sample_rate != 16_000:
@@ -64,27 +68,39 @@ class SileroVad:
         if pcm.size == 0:
             return []
 
-        from silero_vad import get_speech_timestamps, load_silero_vad
+        from silero_vad_lite import SileroVAD
 
         if self._model is None:
-            self._model = load_silero_vad(onnx=True)
-        stamps = get_speech_timestamps(
-            np.asarray(pcm, dtype=np.float32),
-            self._model,
-            sampling_rate=sample_rate,
-            threshold=self.threshold,
-            min_speech_duration_ms=0,
-            min_silence_duration_ms=self.min_silence_ms,
-            speech_pad_ms=0,  # padding 统一在 normalize_spans 里加
-            return_seconds=False,
-        )
-        return [
-            SpeechSpan(
-                start_ms=round(s["start"] / sample_rate * 1000),
-                end_ms=round(s["end"] / sample_rate * 1000),
-            )
-            for s in stamps
-        ]
+            if self.model_path and not Path(self.model_path).is_file():
+                raise FileNotFoundError(f"VAD ONNX 模型不存在: {self.model_path}")
+            self._model = SileroVAD(sample_rate, model_path=self.model_path or None)
+        self._model.reset()
+        pcm = np.asarray(pcm, dtype=np.float32)
+        frame_size = 512
+        negative_threshold = max(self.threshold - 0.15, 0.01)
+        start: int | None = None
+        pending_end: int | None = None
+        spans: list[SpeechSpan] = []
+        for offset in range(0, pcm.size, frame_size):
+            frame = pcm[offset:offset + frame_size]
+            if frame.size < frame_size:
+                frame = np.pad(frame, (0, frame_size - frame.size))
+            probability = self._model.process(frame.tobytes())
+            if probability >= self.threshold:
+                pending_end = None
+                if start is None:
+                    start = offset
+                    continue
+            if start is not None and probability < negative_threshold:
+                if pending_end is None:
+                    pending_end = offset
+                if offset - pending_end >= sample_rate * self.min_silence_ms / 1000:
+                    if pending_end > start:
+                        spans.append(SpeechSpan(round(start / 16), round(pending_end / 16)))
+                    start = pending_end = None
+        if start is not None and pcm.size > start:
+            spans.append(SpeechSpan(round(start / 16), round(pcm.size / 16)))
+        return spans
 
 
 def _mask_to_spans(mask: np.ndarray, *, frame_ms: int) -> list[SpeechSpan]:

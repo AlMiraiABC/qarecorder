@@ -20,7 +20,9 @@
 ## 人声切分
 
 先解码归一为 16kHz、16bit、单声道 PCM，再由 VAD 切出人声段。
-`SileroVad` 已使用独立 `silero-vad` 包提供的 ONNX 模型，已通过 `silero-vad` 6.3 的真实运行测试。
+`SileroVad` 使用 `silero-vad-lite` 执行逐帧 ONNX 模型，VAD 不再依赖 Torch。
+默认使用 Lite 自带模型，可通过 `VAD_ONNX_PATH` 指定兼容的逐帧 ONNX 文件；不支持 sequence 模型。
+分段保留双阈值与最短静音处理，padding 仍由后续分段归一化负责。
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |

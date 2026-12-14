@@ -88,37 +88,63 @@ def test_silero_empty_input_does_not_load_model() -> None:
     assert vad._model is None
 
 
-def test_silero_preserves_options_offsets_and_reuses_model(monkeypatch) -> None:
+def test_silero_preserves_options_offsets_and_reuses_model(monkeypatch, tmp_path) -> None:
     from unittest.mock import Mock
 
-    import silero_vad
+    import silero_vad_lite
 
     from qarecorder.audio import SileroVad
 
-    model = object()
+    model = Mock()
     load = Mock(return_value=model)
-    detect = Mock(return_value=[{"start": 1600, "end": 9600}])
-    monkeypatch.setattr(silero_vad, "load_silero_vad", load)
-    monkeypatch.setattr(silero_vad, "get_speech_timestamps", detect)
-    vad = SileroVad(threshold=0.7, min_silence_ms=300)
-    pcm = _tone(1.0).astype(np.float64)
+    monkeypatch.setattr(silero_vad_lite, "SileroVAD", load)
+    path = tmp_path / "custom.onnx"
+    path.touch()
+    vad = SileroVad(threshold=0.7, min_silence_ms=64, model_path=str(path))
+    pcm = np.zeros(512 * 8 + 17, dtype=np.float64)
 
     for _ in range(2):
-        assert vad.detect(pcm, SR) == [SpeechSpan(100, 600)]
+        model.process.side_effect = [0.1, 0.8, 0.6, 0.1, 0.6, 0.1, 0.1, 0.1, 0.8]
+        assert vad.detect(pcm, SR) == [SpeechSpan(32, 96), SpeechSpan(256, 257)]
 
-    load.assert_called_once_with(onnx=True)
-    assert detect.call_count == 2
-    args, kwargs = detect.call_args
-    np.testing.assert_array_equal(args[0], pcm.astype(np.float32))
-    assert args[1] is model
-    assert kwargs == {
-        "sampling_rate": SR,
-        "threshold": 0.7,
-        "min_speech_duration_ms": 0,
-        "min_silence_duration_ms": 300,
-        "speech_pad_ms": 0,
-        "return_seconds": False,
-    }
+    load.assert_called_once_with(SR, model_path=str(path))
+    assert model.reset.call_count == 2
+    for call in model.process.call_args_list:
+        assert len(call.args[0]) == 512 * 4
+    np.testing.assert_array_equal(
+        np.frombuffer(model.process.call_args.args[0], dtype=np.float32), np.zeros(512),
+    )
+
+
+def test_silero_uses_bundled_model_and_preserves_short_pause(monkeypatch) -> None:
+    from unittest.mock import Mock
+
+    import silero_vad_lite
+
+    from qarecorder.audio import SileroVad
+
+    model = Mock()
+    model.process.side_effect = [0.9, 0.1, 0.9, 0.4, 0.1]
+    load = Mock(return_value=model)
+    monkeypatch.setattr(silero_vad_lite, "SileroVAD", load)
+    assert SileroVad(min_silence_ms=64).detect(np.zeros(512 * 5), SR) == [SpeechSpan(0, 160)]
+    load.assert_called_once_with(SR, model_path=None)
+
+
+def test_silero_missing_model_does_not_fall_back(tmp_path) -> None:
+    from qarecorder.audio import SileroVad
+
+    vad = SileroVad(model_path=str(tmp_path / "missing.onnx"))
+    with pytest.raises(FileNotFoundError, match="VAD ONNX"):
+        vad.detect(np.zeros(512, dtype=np.float32), SR)
+    assert vad._model is None
+
+
+def test_vad_model_path_from_environment(monkeypatch) -> None:
+    from qarecorder.config import Settings
+
+    monkeypatch.setenv("VAD_ONNX_PATH", "/models/vad.onnx")
+    assert Settings(_env_file=None).vad_onnx_path == "/models/vad.onnx"
 
 
 def test_mask_to_spans_covers_open_tail() -> None:

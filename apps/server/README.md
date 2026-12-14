@@ -72,7 +72,11 @@ CPU 默认支持路线请显式选择 `--extra onnx`；`dev` 可与任一推理 
 四个 extra 通过 `tool.uv.conflicts` 两两互斥，不能 `--all-extras`；切换时用 `uv sync` 精确同步，
 不要用 `uv pip install` 叠加不同 ORT 发行包（它们覆盖同名 `onnxruntime` 模块）。
 GPU ORT 本身也提供 CPU EP，`onnx-cuda` 不另装 CPU ORT。
-Silero 下限设为 6.3：该版基础依赖只要求 Torch，CPU/GPU ORT 是其可选 extra；此处不启用其 `all` / `onnx-cpu` extra。
+VAD 使用 `silero-vad-lite==0.4.0`，自带 CPU ONNX Runtime 和模型，不依赖 Torch。
+默认使用 Lite 自带模型；可通过 `VAD_ONNX_PATH=/absolute/path/silero_vad.onnx`
+或 `Settings(vad_onnx_path=...)` 指定兼容的逐帧模型（不支持 `silero_vad_16k_sequence.onnx`）。
+自定义路径在首次检测时加载，文件缺失或模型不兼容会报错，不自动回退。
+更换模型可能改变检测结果；需保持旧行为时应显式指定原模型文件。
 Qwen ASR 0.0.6 及其传递依赖不会额外拉入 CPU ORT。Torch 均通过 extra-specific 官方显式 index 选择，
 避免 Linux 默认隐式安装 CUDA。CUDA extra 仅用于有匹配轮子和驱动的 Windows/Linux NVIDIA 环境，不支持 macOS。
 OpenVINO 插件仅在 Windows AMD64 安装；上游虽发布 Linux x86_64 manylinux_2_28 轮子，

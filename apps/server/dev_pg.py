@@ -218,7 +218,9 @@ async def build() -> tuple[Any, list[Any], Any]:
         jobs=PgTranscriptionJobRepo(pool),
         store=store,
         asr=create_asr(settings),
-        vad=SileroVad(min_silence_ms=settings.vad_min_silence_ms),
+        vad=SileroVad(
+            min_silence_ms=settings.vad_min_silence_ms, model_path=settings.vad_onnx_path,
+        ),
         search=search_service,
         purge_tasks=purge_tasks,
         export_jobs=export_jobs,

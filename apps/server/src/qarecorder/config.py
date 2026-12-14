@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     asr_device: str = "cpu"
     asr_compute_type: str = "float32"
     vad_min_silence_ms: int = 500
+    vad_onnx_path: str = ""
     transcription_max_attempts: int = 3
     worker_enabled: bool = True
     worker_poll_interval: float = 2.0

@@ -156,7 +156,9 @@ def _build_real_resources(settings: Settings, pool: asyncpg.Pool, s3: S3Store) -
         jobs=PgTranscriptionJobRepo(pool),
         store=s3,
         asr=create_asr(settings),
-        vad=SileroVad(min_silence_ms=settings.vad_min_silence_ms),
+        vad=SileroVad(
+            min_silence_ms=settings.vad_min_silence_ms, model_path=settings.vad_onnx_path,
+        ),
         search=search_service,
         purge_tasks=PgPurgeTaskRepo(pool),
         export_jobs=PgAsyncJobRepo(pool),
